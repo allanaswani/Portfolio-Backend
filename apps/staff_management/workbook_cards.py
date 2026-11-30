@@ -1970,8 +1970,119 @@ class Evaluator:
         return VALUE
 
     # -- functions ----------------------------------------------------------
+    def _at_range(self, rng, i, j):
+        """The value at row offset ``i``, column offset ``j`` of ``rng``,
+        evaluated (a formula cell on this or another sheet is worked out)."""
+        sheet = rng.sheet
+        if isinstance(sheet, str) and sheet.startswith("@"):
+            return self._grid_value(sheet, rng.r1 + i, rng.c1 + j)
+        return self.value(sheet, rng.r1 + i, rng.c1 + j)
+
+    def _vector(self, a, r, c):
+        """A range or array argument as a flat list of values, row by row."""
+        if isinstance(a, Rng):
+            last_r = min(a.r2, a.r1 + len(self._grid_of(a.sheet)) + 1) \
+                if a.r2 > a.r1 + 100000 else a.r2
+            return [self._at_range(a, i, j) for i in range(0, last_r - a.r1 + 1)
+                    for j in range(0, a.c2 - a.c1 + 1)]
+        if isinstance(a, list):
+            return a
+        return [self.get(a, r, c)]
+
     def call(self, fn, args, r, c):
         fn = fn.upper()
+        if fn.startswith("_XLFN."):
+            fn = fn[6:]
+        if fn == "MATCH":
+            # MATCH(value, range, type): 0 exact (text without case), 1 the
+            # largest at or below (sorted ascending), -1 the smallest at or above.
+            key = self.get(args[0], r, c)
+            if isinstance(key, Err):
+                return key
+            kind = self.number(args[2], r, c) if len(args) > 2 else 1.0
+            if isinstance(kind, Err):
+                return kind
+            values = self._vector(args[1], r, c)
+            if kind == 0:
+                for i, v in enumerate(values):
+                    if _lookup_equal(key, v):
+                        return float(i + 1)
+                return NA
+            best = None
+            for i, v in enumerate(values):
+                if not isinstance(v, (int, float, str)) or isinstance(v, bool):
+                    continue
+                if type(v) is not type(key) and not (_num(v) and _num(key)):
+                    continue
+                if (kind > 0 and v <= key) or (kind < 0 and v >= key):
+                    best = i
+            return float(best + 1) if best is not None else NA
+        if fn == "INDEX":
+            rng = args[0]
+            if not isinstance(rng, Rng):
+                return VALUE
+            row = self.number(args[1], r, c) if len(args) > 1 else 0.0
+            col = self.number(args[2], r, c) if len(args) > 2 else 0.0
+            for v in (row, col):
+                if isinstance(v, Err):
+                    return v
+            row, col = int(row or 0), int(col or 0)
+            rows, cols = rng.r2 - rng.r1 + 1, rng.c2 - rng.c1 + 1
+            if len(args) == 2 and rows == 1:
+                row, col = 1, row          # a single row: the index is a column
+            row, col = row or 1, col or 1
+            if not (1 <= row <= rows and 1 <= col <= cols):
+                return REF
+            return self._at_range(rng, row - 1, col - 1)
+        if fn == "XLOOKUP":
+            key = self.get(args[0], r, c)
+            if isinstance(key, Err):
+                return key
+            keys = self._vector(args[1], r, c)
+            for i, v in enumerate(keys):
+                if _lookup_equal(key, v):
+                    back = args[2]
+                    if isinstance(back, Rng):
+                        tall = back.r2 > back.r1
+                        return self._at_range(back, i if tall else 0, 0 if tall else i)
+                    return back[i] if isinstance(back, list) and i < len(back) else NA
+            return self.get(args[3], r, c) if len(args) > 3 else NA
+        if fn == "SUMPRODUCT":
+            arrays = [self._vector(a, r, c) for a in args]
+            if not arrays or any(len(a) != len(arrays[0]) for a in arrays):
+                return VALUE
+            total = 0.0
+            for items in zip(*arrays):
+                p = 1.0
+                for v in items:
+                    if isinstance(v, Err):
+                        return v
+                    p *= float(v) if _num(v) else (1.0 if v is True else 0.0)
+                total += p
+            return total
+        if fn in ("RANK.EQ", "RANK"):
+            v = self.number(args[0], r, c)
+            if isinstance(v, Err):
+                return v
+            order = self.number(args[2], r, c) if len(args) > 2 else 0.0
+            nums = [float(x) for x in self._vector(args[1], r, c) if _num(x)]
+            if v not in nums:
+                return NA
+            return float(1 + sum(1 for x in nums if (x < v if order else x > v)))
+        if fn == "EOMONTH":
+            v, m = self.number(args[0], r, c), self.number(args[1], r, c)
+            for x in (v, m):
+                if isinstance(x, Err):
+                    return x
+            d = _from_serial(v)
+            months = d.year * 12 + (d.month - 1) + int(m)
+            y, mo = divmod(months, 12)
+            nxt = datetime.date(y + (mo + 1) // 12, (mo + 1) % 12 + 1, 1)
+            last = nxt - datetime.timedelta(days=1)
+            return _to_serial(last.year, last.month, last.day)
+        if fn == "TODAY":
+            t = datetime.date.today()
+            return _to_serial(t.year, t.month, t.day)
         if fn == "IF":
             cond = self.get(args[0], r, c)
             if isinstance(cond, Err):
