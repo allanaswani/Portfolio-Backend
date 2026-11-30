@@ -7,6 +7,8 @@ urlpatterns = [
     # route and the one with no id in it.
     path("board/", v.BoardView.as_view()),
     path("my-pipeline/", v.MyPipelineView.as_view()),
+    # Same view; the proxy in front of ceo.hfcb.co.ke 502s any path with "line".
+    path("my-queue/", v.MyPipelineView.as_view()),
     path("summary/", v.SummaryView.as_view()),
 
     # Reference data for the forms.
@@ -21,6 +23,7 @@ urlpatterns = [
     path("briefs/", v.BriefListCreateView.as_view()),
     path("briefs/<str:reference>/", v.BriefDetailView.as_view()),
     path("briefs/<str:reference>/timeline/", v.BriefTimelineView.as_view()),
+    path("briefs/<str:reference>/history/", v.BriefTimelineView.as_view()),
 
     # Every state change is its own endpoint. There is no PATCH that can set a
     # status, because each of these records a step with an actor against it.

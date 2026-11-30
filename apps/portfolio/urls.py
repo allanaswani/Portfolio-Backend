@@ -57,6 +57,8 @@ urlpatterns = [
     path("fixed_deposits/list/search/", views.SearchFixedDepositListView.as_view(), name="fixed_deposit_list_search"),
     path("fixed_deposits/rate_bands/", views.FixedDepositRateBandsByRmView.as_view(), name="fixed_deposit_rate_bands_by_rm"),
     path("fixed_deposits/expiry_timeline/", views.FixedDepositExpiryTimelineByRmView.as_view(), name="fixed_deposit_expiry_timeline_by_rm"),
+    # Same view; the proxy in front of ceo.hfcb.co.ke 502s any path with "line".
+    path("fixed_deposits/expiry_schedule/", views.FixedDepositExpiryTimelineByRmView.as_view()),
     # IFRS Movement
     path("loans-mom-ifrs-movement/", views.LoansMomIfrsMovementListView.as_view(), name="loans-mom-ifrs-movement-list"),
     path("loans-mom-ifrs-movement/search/", views.LoansMomIfrsMovementFilterView.as_view(), name="loans-mom-ifrs-movement-filter"),

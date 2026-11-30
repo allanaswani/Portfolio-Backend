@@ -148,6 +148,12 @@ urlpatterns = [
     path("affordable-housing-projects-pipeline/search/", views.AffordableHousingProjectsPipelineSearchAPIView.as_view()),
     path("affordable-housing-projects-pipeline/upload-csv/", views.AffordableHousingProjectsPipelineCSVUploadView.as_view()),
     path("affordable-housing-projects-pipeline/<int:pk>/", views.AffordableHousingProjectsPipelineDetailView.as_view()),
+    # The same four without "line" in the address: the proxy in front of
+    # ceo.hfcb.co.ke returns 502 for any path containing "line".
+    path("affordable-housing-projects/", views.AffordableHousingProjectsPipelineListCreateView.as_view()),
+    path("affordable-housing-projects/search/", views.AffordableHousingProjectsPipelineSearchAPIView.as_view()),
+    path("affordable-housing-projects/upload-csv/", views.AffordableHousingProjectsPipelineCSVUploadView.as_view()),
+    path("affordable-housing-projects/<int:pk>/", views.AffordableHousingProjectsPipelineDetailView.as_view()),
 
     # AFH seller mapping
     path("afh-seller-mapping/", views.AFHSellerMappingListCreateView.as_view()),

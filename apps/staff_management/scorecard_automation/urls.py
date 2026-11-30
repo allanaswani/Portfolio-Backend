@@ -128,6 +128,9 @@ urlpatterns = [
     path("my-team/", views.MyTeamView.as_view()),
     path("role-titles/", views.RoleTitlesView.as_view()),
     path("reporting-lines/", views.ReportingLinesView.as_view()),
+    # Same view without "line" in the address: the proxy in front of
+    # ceo.hfcb.co.ke returns 502 for any path containing "line".
+    path("reports-to/", views.ReportingLinesView.as_view()),
     # Fixing codes and reaching cards from the browser.
     path("feed-proof/", views.FeedProofView.as_view()),
     path("weighted-tat/", views.WeightedTatView.as_view()),

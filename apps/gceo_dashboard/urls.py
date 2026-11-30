@@ -75,6 +75,8 @@ urlpatterns = [
     path("fixed_deposits/product_summary/", views.CeoFixedDepositProductSummaryView.as_view()),
     path("fixed_deposits/segment_summary/", views.CeoFixedDepositSegmentSummaryView.as_view()),
     path("fixed_deposits/expiry_timeline/", views.CeoFixedDepositExpiryView.as_view()),
+    # Same view; the proxy in front of ceo.hfcb.co.ke 502s any path with "line".
+    path("fixed_deposits/expiry_schedule/", views.CeoFixedDepositExpiryView.as_view()),
 
     # Loan Arrears
     path("loans-arrears/",               views.CeoLoansArrearsView.as_view()),
