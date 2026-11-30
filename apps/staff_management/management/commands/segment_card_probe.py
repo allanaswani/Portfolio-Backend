@@ -81,7 +81,7 @@ class Command(BaseCommand):
         if only in (None, "activity") and not options["skip_diary"]:
             self._activity(desk)
         if only in (None, "tat"):
-            self._tat_by_segment(desk)
+            self._tat_by_rms(desk)
         if only is None:
             self._tat_and_errors(desk, logins, rms)
             self._dormancy()
@@ -245,42 +245,81 @@ class Command(BaseCommand):
         self._table("CSO_UB Account_Opening_UB by banking_segment (mean non-zero step TAT)",
                     desk.get(("CSO_UB", "Account_Opening_UB")), cols)
 
-    # ── CASA over the sales workbook List's segment RMs ──────────────────
-    def _casa_by_list(self, desk):
-        from apps.staff_management import bo_branch_measures as bm
+    # ── the segment's RMs as the sales actuals template lists them ───────
+    def _template_rms(self):
+        """{segment: {code: (name, role, {month: CASA on the template})}} off the
+        stored sales actuals template's CASA sheet - leavers included."""
         from apps.staff_management import workbook_cards as wc
 
-        spec = wc.SPECS[wc.SALES]
-        book = wc.saved(spec.files[0], self.year) or {}
-        name = wc._sheet_named(book, "List")
-        rows = (book.get(name) or [])[1:] if name else []
-        c = spec.list_cols
-        by_seg = {"ULTIMATE": {}, "DIASPORA": {}}
-        roles = set()
-        for r in rows:
-            if len(r) <= max(c["code"], c["role"]):
+        actuals = wc.saved(wc.SPECS[wc.SALES].files[1], self.year) or {}
+        name = wc._sheet_named(actuals, "CASA")
+        out = {"ULTIMATE": {}, "DIASPORA": {}}
+        for r in (actuals.get(name) or [])[1:] if name else []:
+            if len(r) < 4:
                 continue
-            role = str(r[c["role"]] or "").upper()
-            code = str(r[c["code"]] or "").strip().upper()
-            for seg in by_seg:
+            role = str(r[3] or "").upper()
+            code = str(r[1] or "").strip().upper()
+            for seg in out:
                 if seg in role and code:
-                    by_seg[seg][code] = role
-                    roles.add(role)
-        self.stdout.write(f"\n-- sales List roles used: {sorted(roles)}")
-        found = {m: bm.funded_accounts(self.year, m) for m in self.months}
+                    out[seg][code] = (r[2], role, {m: r[5 + m] for m in range(1, 13)
+                                                    if len(r) > 5 + m})
+        return out
+
+    # ── CASA over those RMs ──────────────────────────────────────────────
+    def _casa_by_list(self, desk):
+        from apps.staff_management import bo_branch_measures as bm
+
+        found = {m: bm.funded_accounts(self.year, m) or {} for m in self.months}
         for role, seg in CARDS:
-            codes = sorted(by_seg[seg])
-            self.stdout.write(f"\n{role}: {len(codes)} {seg} RMs on the sales List")
-            self.stdout.write("code        " + " ".join(f"{m:>5}" for m in self.months))
-            for code in codes:
-                self.stdout.write(f"{code:<11} " + " ".join(
-                    f"{(found[m] or {}).get(code, 0):>5}" for m in self.months))
-            total = {m: sum((found[m] or {}).get(k, 0) for k in codes) for m in self.months}
-            per = {m: (total[m] / len(codes)) if codes else None for m in self.months}
-            per_seller = {}
-            for m in self.months:
-                sold = [(found[m] or {}).get(k, 0) for k in codes]
-                sold = [n for n in sold if n]
-                per_seller[m] = (sum(sold) / len(sold)) if sold else None
-            self._table(f"{role} CASA over the List's {seg} RMs", desk.get((role, "CASA")),
-                        {"total": total, "per RM": per, "per selling RM": per_seller})
+            rms = self._template_rms()[seg]
+            self.stdout.write(f"\n{role}: {len(rms)} {seg} RMs on the sales actuals "
+                              f"template's CASA sheet")
+            self.stdout.write("code        what       " + " ".join(f"{m:>6}" for m in self.months))
+            for code, (who, r, tpl) in sorted(rms.items()):
+                self.stdout.write(f"{code:<11} template   " + " ".join(
+                    f"{_fmt(tpl.get(m)):>6}" for m in self.months) + f"  {who} ({r})")
+                self.stdout.write(f"{'':<11} warehouse  " + " ".join(
+                    f"{found[m].get(code, 0):>6}" for m in self.months))
+            cols = {}
+            tpl_vals = {m: [t.get(m) for _, _, t in rms.values()
+                            if isinstance(t.get(m), (int, float))] for m in self.months}
+            cols["tpl mean"] = {m: (sum(v) / len(v)) if v else None for m, v in tpl_vals.items()}
+            cols["tpl n"] = {m: len(v) for m, v in tpl_vals.items()}
+            wh = {m: [found[m].get(c, 0) for c in rms] for m in self.months}
+            cols["wh mean"] = {m: (sum(v) / len(v)) if v else None for m, v in wh.items()}
+            have = {m: [found[m].get(c, 0) for c, (_, _, t) in rms.items()
+                        if isinstance(t.get(m), (int, float))] for m in self.months}
+            cols["wh mean listed"] = {m: (sum(v) / len(v)) if v else None
+                                      for m, v in have.items()}
+            self._table(f"{role} CASA against the template's {seg} RMs",
+                        desk.get((role, "CASA")), cols)
+
+    # ── Ultimate TAT over those RMs / PRIVATE customers ──────────────────
+    def _tat_by_rms(self, desk):
+        codes = sorted(self._template_rms()["ULTIMATE"])
+        self.stdout.write(f"\nUltimate RMs on the sales template: {codes}")
+        start, end = datetime.date(self.year, 1, 1), datetime.date(self.year + 1, 1, 1)
+        base = """
+            SELECT extract(month FROM d.action_date)::int,
+                   AVG(d.tat_days) FILTER (WHERE d.tat_days <> 0),
+                   AVG(d.tat_max) FILTER (WHERE d.tat_max <> 0),
+                   count(DISTINCT d.application_id)
+            FROM account_tat_individuals_application_data_dump d
+            {join}
+            WHERE {where} AND d.action_date >= %s AND d.action_date < %s
+            GROUP BY 1"""
+        private = ("JOIN customers c ON c.cust_id = NULLIF(regexp_replace("
+                   "d.customer_id::text, '\\D', '', 'g'), '')::bigint")
+        cols = {}
+        for label, join, where, params in (
+                ("UB RMs", "", "upper(trim(d.seller_code)) = ANY(%s)", [codes]),
+                ("PRIVATE", private, "trim(c.segment) = 'PRIVATE'", []),
+                ("PRIV+ULT", private, "trim(c.segment) IN ('PRIVATE','ULTIMATE')", []),
+                ("RMs&PRIV", private, "upper(trim(d.seller_code)) = ANY(%s) "
+                                      "AND trim(c.segment) = 'PRIVATE'", [codes])):
+            rows = self._query(base.format(join=join, where=where), params + [start, end])
+            cols[label] = {m: float(a) if a is not None else None for m, a, _, _ in rows or []}
+            cols[label + " max"] = {m: float(b) if b is not None else None
+                                    for m, _, b, _ in rows or []}
+        self._table("CSO_UB Account_Opening_UB (mean non-zero step TAT / TAT_MAX)",
+                    desk.get(("CSO_UB", "Account_Opening_UB")), cols)
