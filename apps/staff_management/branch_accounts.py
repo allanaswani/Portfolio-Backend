@@ -271,6 +271,114 @@ def published_balances(book, month):
     return out
 
 
+#: P&L Summary heading (start of the text, lower case) → field. Found by the
+#: heading, not the column, so a column Finance moves still reads right.
+PL_FIELDS = (
+    ("branch interest income", "interest_income"),
+    ("interest expense on deposits", "interest_expense"),
+    ("ftp income", "ftp_income"),
+    ("net interest income", "nii"),
+    ("branch non funded income", "nfi"),
+    ("branch operating expenses", "opex"),
+    ("op profit before provisions", "op_profit"),
+    ("loan loss provision", "llp"),
+    ("bancassurance commissions", "banca"),
+    ("pbt after provisions (ex-hq cost, income & banca", "pbt_ex_banca"),
+    ("pbt after provisions (ex-hq cost & income), incl", "pbt"),
+    ("staff costs", "staff_costs"),
+    ("nfi less staff costs", "nfi_less_staff"),
+    ("head office income distribution", "hq_income"),
+    ("head office cost allocation", "hq_cost"),
+    ("credit service fee", "credit_fee"),
+    ("banking service fee", "banking_fee"),
+    ("cir (without provisions)", "cir"),
+    ("cir (with provisions)", "cir_with_provisions"),
+    ("ytd deposits growth", "deposit_growth"),
+    ("ytd loan growth", "loan_growth"),
+    ("eom weighted deposit rate", "deposit_rate"),
+    ("eom weighted loan rate", "loan_rate"),
+    ("interest rate spread", "spread"),
+    ("stage 3 adjusted weighted rate", "stage3_loan_rate"),
+    ("npl ratio", "npl_ratio"),
+    ("cost of risk", "cost_of_risk"),
+)
+
+
+def _f(v):
+    return float(v) if wc._num(v) else None
+
+
+def dashboard(report, published=None, today=None):
+    """The stored month as the dashboard reads it → {"branches", "total",
+    "movement": {"months", "rows"}, "reconciliation"}. Amounts are KES '000,
+    year to date, as Finance's workbook holds them."""
+    pl = report.get("P&L Summary") or []
+    head_i = next((i for i, r in enumerate(pl[:10])
+                   if any(str(v or "").strip().lower() == "branch code" for v in r)), None)
+    out = {"branches": [], "total": {}, "movement": {"months": [], "rows": []},
+           "reconciliation": []}
+    if head_i is None:
+        return out
+    head = [str(v or "").strip().lower() for v in pl[head_i]]
+    cols = {}
+    for prefix, key in PL_FIELDS:
+        for j, h in enumerate(head):
+            if h.startswith(prefix) and key not in cols:
+                cols[key] = j
+                break
+    code_i = head.index("branch code")
+    name_i = head.index("branch") if "branch" in head else code_i
+    total_i = None
+    for i, row in enumerate(pl[head_i + 1:], start=head_i + 1):
+        name = str(row[name_i] if len(row) > name_i else "").strip()
+        code = row[code_i] if len(row) > code_i else None
+        figures = {k: _f(row[j]) if j < len(row) else None for k, j in cols.items()}
+        if name.lower() == "total":
+            out["total"] = figures
+            total_i = i
+            break
+        if wc._num(code):
+            out["branches"].append(dict(figures, code=str(int(code)), name=name,
+                                        rank=_f(row[0]) if row else None))
+    # The checker below the total: Branch Profit, Add HQ Income, HQ Cost, Less FTP.
+    if total_i is not None:
+        for row in pl[total_i + 1:total_i + 12]:
+            labels = [v for v in row if isinstance(v, str) and v.strip()]
+            nums = [v for v in row if wc._num(v)]
+            if labels and nums and labels[0].strip().lower() != "checker":
+                out["reconciliation"].append({"label": labels[0].strip(), "value": float(nums[-1])})
+    # PBT month by month (Branch_PBT_Movement).
+    mv = report.get("Branch_PBT_Movement") or []
+    mh = next((i for i, r in enumerate(mv[:6])
+               if any(str(v or "").strip().lower() == "branch code" for v in r)), None)
+    if mh is not None:
+        hrow = [str(v or "").strip() for v in mv[mh]]
+        code_j = [h.lower() for h in hrow].index("branch code")
+        month_j = [j for j, h in enumerate(hrow) if h.upper().endswith("MTD")]
+        move_j = next((j for j, h in enumerate(hrow) if h.lower().startswith("pbt movement")), None)
+        out["movement"]["months"] = [hrow[j].replace(" MTD", "") for j in month_j]
+        for row in mv[mh + 1:]:
+            code = row[code_j] if len(row) > code_j else None
+            if not wc._num(code):
+                continue
+            out["movement"]["rows"].append({
+                "code": str(int(code)),
+                "monthly": [_f(row[j]) if j < len(row) else None for j in month_j],
+                "change": _f(row[move_j]) if move_j is not None and move_j < len(row) else None})
+    balances = {}
+    for code, pub in (published or {}).items():
+        now = (today or {}).get(code, {})
+        balances[code] = {"deposits": pub.get("deposits"), "loans": pub.get("loans"),
+                          "deposits_today": now.get("deposits"), "loans_today": now.get("loans")}
+    for b in out["branches"]:
+        b["balances"] = balances.get(b["code"], {})
+        b["pbt_monthly"] = next((r["monthly"] for r in out["movement"]["rows"]
+                                 if r["code"] == b["code"]), [])
+        b["pbt_change"] = next((r["change"] for r in out["movement"]["rows"]
+                                if r["code"] == b["code"]), None)
+    return out
+
+
 def proof(book, sheets=REPORT, tolerance=0.5):
     """Every formula cell on the report sheets, recomputed from the workbook's
     own inputs, beside the value Finance's file holds → {sheet: (same, total,

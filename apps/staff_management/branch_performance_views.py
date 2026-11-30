@@ -44,26 +44,25 @@ class BranchPerformanceView(APIView):
         months = _months()
         month = request.query_params.get("month") or (months[0] if months else None)
         if not month or month not in months:
-            return Response({"months": months, "report": None,
-                             "detail": "No Branch Accounts workbook is loaded yet."})
+            user = request.user
+            return Response({"months": months, "dashboard": None,
+                             "can_load": user.is_superuser or user.groups.filter(
+                                 name__in=LOADERS).exists(),
+                             "detail": "No month is loaded yet."})
         stored = wc.saved(f"{ba.STORE}:{month}") or {}
-        daily, daily_error = [], ""
+        today, daily_error = {}, ""
         try:
             today = ba.branch_balances()
-            for code, pub in sorted((stored.get("published") or {}).items(),
-                                    key=lambda kv: kv[1].get("name", "")):
-                now = today.get(code, {})
-                daily.append({"code": code, "branch": pub.get("name", ""),
-                              "deposits_published": pub.get("deposits"),
-                              "deposits_today": now.get("deposits"),
-                              "loans_published": pub.get("loans"),
-                              "loans_today": now.get("loans")})
-        except Exception as exc:  # noqa: BLE001 - the month's report still shows
+        except Exception as exc:  # noqa: BLE001 - the month's figures still show
             daily_error = f"Today's balances could not be read ({type(exc).__name__})."
-        return Response({"months": months, "month": month, "report": stored.get("report"),
+        board = ba.dashboard(stored.get("report") or {}, stored.get("published"), today)
+        user = request.user
+        can_load = user.is_superuser or user.groups.filter(name__in=LOADERS).exists()
+        return Response({"months": months, "month": month, "dashboard": board,
                          "proof": stored.get("proof"), "file_name": stored.get("file_name"),
                          "loaded_by": stored.get("loaded_by"), "loaded_at": stored.get("loaded_at"),
-                         "daily": daily, "daily_as_at": datetime.date.today().isoformat(),
+                         "can_load": can_load,
+                         "daily_as_at": datetime.date.today().isoformat(),
                          "daily_error": daily_error,
                          "daily_rule": ("Deposits: daily_balance_movement by branch code, positive "
                                         "balances, internal and virtual accounts out. Loans: "

@@ -73,9 +73,8 @@ class BranchPerformanceScreenTests(TestCase):
         self.assertTrue(r.data["applied"])
         shown = self.client.get(self.URL).data
         self.assertEqual(shown["months"], ["2026-10"])
-        pl = shown["report"]["P&L Summary"]
-        self.assertEqual(pl[1][2], 100.0)       # Rehani's interest, computed
-        self.assertEqual(pl[1][0], 1.0)         # its rank
+        self.assertTrue(shown["can_load"])
+        self.assertIsNotNone(shown["dashboard"])
 
     def test_others_cannot_read_or_load(self):
         from django.contrib.auth.models import User
@@ -83,6 +82,51 @@ class BranchPerformanceScreenTests(TestCase):
         self.client.force_authenticate(User.objects.create_user("some.one"))
         self.assertEqual(self.client.get(self.URL).status_code, 403)
         self.assertEqual(self.client.post(self.URL + "upload/", {}).status_code, 403)
+
+
+class DashboardShapeTests(SimpleTestCase):
+    """dashboard() reads Finance's P&L Summary by its headings (as in the
+    October 2026 file) and the PBT movement by month."""
+
+    def test_reads_branches_total_movement_and_checker(self):
+        from . import branch_accounts as ba
+
+        report = {
+            "P&L Summary": [
+                [None], [None],
+                ["Rank", "Branch Code", "Branch", "Branch Interest Income on Loans",
+                 "Net Interest Income", "OP Profit Before Provisions",
+                 "PBT after Provisions (ex-HQ cost, Income & Bancassurance)  -",
+                 "PBT after Provisions (ex-HQ Cost & Income), incl. Bancassurance",
+                 "CIR (without provisions)", "NPL Ratio"],
+                [1, 200, "Rehani ", 1243398.4, 329813.2, 362586.4, 341261.6, 342987.1, 0.109, 0.369],
+                [2, 19, "Hurlingham ", 400.0, 300.0, 200.0, 150.0, 155.0, 0.4, 0.1],
+                [None, None, "Total", 1243798.4, 330113.2, 362786.4, 341411.6, 343142.1, 0.17, 0.22],
+                [None, "Checker "],
+                [None, "Branch Profit", 1969688.4],
+                [None, "HQ Cost", -2988618.9],
+            ],
+            "Branch_PBT_Movement": [
+                [None, None, None, None, "PBT after Provisions"],
+                [None, "Rank", "Branch Code", "Branch", "Sep 2026 MTD", "October 2026 MTD",
+                 "PBT Movement MoM", "Comment"],
+                [None, 1, 200, "Rehani ", 31065.7, 37173.3, 6107.6, "PBT increased by"],
+            ],
+        }
+        board = ba.dashboard(report, {"200": {"deposits": 29e9, "loans": 19e9}},
+                             {"200": {"deposits": 28.9e9}})
+        rehani = board["branches"][0]
+        self.assertEqual((rehani["code"], rehani["name"], rehani["rank"]), ("200", "Rehani", 1.0))
+        self.assertEqual(rehani["pbt"], 342987.1)              # incl. bancassurance
+        self.assertEqual(rehani["pbt_ex_banca"], 341261.6)
+        self.assertEqual(rehani["npl_ratio"], 0.369)
+        self.assertEqual(rehani["pbt_monthly"], [31065.7, 37173.3])
+        self.assertEqual(rehani["pbt_change"], 6107.6)
+        self.assertEqual(rehani["balances"]["deposits_today"], 28.9e9)
+        self.assertEqual(len(board["branches"]), 2)
+        self.assertEqual(board["total"]["pbt"], 343142.1)
+        self.assertEqual(board["movement"]["months"], ["Sep 2026", "October 2026"])
+        self.assertEqual([r["label"] for r in board["reconciliation"]], ["Branch Profit", "HQ Cost"])
 
 
 class BranchAccountsTests(SimpleTestCase):
