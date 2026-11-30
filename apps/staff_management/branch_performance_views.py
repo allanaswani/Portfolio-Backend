@@ -22,8 +22,25 @@ from core.permissions import InGroup
 #: Who reads the dashboard: Finance, senior management, business performance,
 #: branch managers (the spec's audience). A superuser always can.
 READERS = ("finance", "ceo", "exco", "business_performance", "branch_portfolio")
-#: Who loads Finance's workbook.
-LOADERS = ("finance", "business_performance")
+#: Who loads Finance's workbook: Finance only (it is their monthly close).
+LOADERS = ("finance",)
+
+
+def _my_branch(user):
+    """A branch manager's own branch code (as Finance's workbook numbers
+    branches), so the page opens on it; "" for everyone else. The branch is
+    the profile's, or the rosters' when the profile has none - the same rule
+    as the Branch Portfolio pages."""
+    if not user.groups.filter(name="branch_portfolio").exists():
+        return ""
+    try:
+        from apps.branch_portfolio.views import _get_profile
+        from core.date_utils import branch_code_for
+
+        code = branch_code_for(_get_profile(user).branch)
+        return str(code) if code is not None else ""
+    except Exception:  # noqa: BLE001 - no profile: the page just opens on the bank
+        return ""
 
 
 def _months():
@@ -59,6 +76,7 @@ class BranchPerformanceView(APIView):
         user = request.user
         can_load = user.is_superuser or user.groups.filter(name__in=LOADERS).exists()
         return Response({"months": months, "month": month, "dashboard": board,
+                         "my_branch": _my_branch(user),
                          "proof": stored.get("proof"), "file_name": stored.get("file_name"),
                          "loaded_by": stored.get("loaded_by"), "loaded_at": stored.get("loaded_at"),
                          "can_load": can_load,

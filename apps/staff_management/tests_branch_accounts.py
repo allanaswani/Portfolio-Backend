@@ -76,6 +76,22 @@ class BranchPerformanceScreenTests(TestCase):
         self.assertTrue(shown["can_load"])
         self.assertIsNotNone(shown["dashboard"])
 
+    def test_branch_manager_opens_on_own_branch_and_cannot_load(self):
+        from django.contrib.auth.models import Group, User
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from apps.portfolio.models import Profile
+
+        self.client.post(self.URL + "upload/", {"file": SimpleUploadedFile("ba.xlsx", workbook()),
+                                                "apply": "1"}, format="multipart")
+        bm = User.objects.create_user("rehani.bm")
+        bm.groups.add(Group.objects.get_or_create(name="branch_portfolio")[0])
+        Profile.objects.update_or_create(user=bm, defaults={"branch": "REHANI BRANCH"})
+        self.client.force_authenticate(bm)
+        shown = self.client.get(self.URL).data
+        self.assertEqual(shown["my_branch"], "200")       # Finance numbers Rehani 200
+        self.assertFalse(shown["can_load"])
+        self.assertEqual(self.client.post(self.URL + "upload/", {}).status_code, 403)
+
     def test_others_cannot_read_or_load(self):
         from django.contrib.auth.models import User
 
