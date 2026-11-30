@@ -98,6 +98,39 @@ class BranchPerformanceScreenTests(TestCase):
         self.assertEqual(shown["my_branch"], "200")       # Finance numbers Rehani 200
         self.assertFalse(shown["can_load"])
         self.assertEqual(self.client.post(self.URL + "upload/", {}).status_code, 403)
+        # Their own branch only - never another branch's figures.
+        self.assertEqual(shown["scope"], "branch")
+        self.assertEqual([b["code"] for b in shown["dashboard"]["branches"]], ["200"])
+        self.assertEqual(shown["branch_count"], 2)
+        self.assertEqual(shown["dashboard"]["reconciliation"], [])
+
+    def test_branch_manager_with_no_branch_sees_nothing(self):
+        from django.contrib.auth.models import Group, User
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        self.client.post(self.URL + "upload/", {"file": SimpleUploadedFile("ba.xlsx", workbook()),
+                                                "apply": "1"}, format="multipart")
+        bm = User.objects.create_user("nobranch.bm")
+        bm.groups.add(Group.objects.get_or_create(name="branch_portfolio")[0])
+        self.client.force_authenticate(bm)
+        shown = self.client.get(self.URL).data
+        self.assertIsNone(shown["dashboard"])
+        self.assertIn("No branch is assigned", shown["detail"])
+
+    def test_one_upload_also_updates_the_scorecards_operating_profit(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from .models import BoWorkbookFile
+
+        found = {"year": 2026, "latest_month": 10, "ytd": {200: [1.0] * 10 + [None] * 2},
+                 "names": {200: "Rehani"}}
+        with mock.patch("apps.staff_management.branch_accounts.read", return_value=found):
+            r = self.client.post(self.URL + "upload/", {"file": SimpleUploadedFile("ba.xlsx", workbook()),
+                                                        "apply": "1"}, format="multipart")
+        self.assertIn("scorecards updated: Operating Profit to 2026-10", r.data["detail"])
+        row = BoWorkbookFile.objects.get(kind="branch_accounts:2026")
+        self.assertEqual(row.payload["latest_month"], 10)
+        # ...and that year row is not a dashboard month.
+        self.assertEqual(self.client.get(self.URL).data["months"], ["2026-10"])
 
     def test_a_file_with_no_branch_rows_is_refused(self):
         import io

@@ -43,6 +43,15 @@ def _my_branch(user):
         return ""
 
 
+#: Who sees every branch. Everyone else in READERS (the branch managers)
+#: sees their own branch only.
+WHOLE_BANK = ("finance", "ceo", "exco", "business_performance")
+
+
+def _sees_whole_bank(user):
+    return user.is_superuser or user.groups.filter(name__in=WHOLE_BANK).exists()
+
+
 def _months():
     from .models import BoWorkbookFile
 
@@ -79,8 +88,23 @@ class BranchPerformanceView(APIView):
         board = ba.dashboard(stored.get("report") or {}, stored.get("published"), today)
         user = request.user
         can_load = user.is_superuser or user.groups.filter(name__in=LOADERS).exists()
+        whole = _sees_whole_bank(user)
+        mine = _my_branch(user)
+        count = len(board["branches"])
+        if not whole:
+            # A branch manager sees their own branch only, beside the bank's
+            # totals - never another branch's figures.
+            if not mine:
+                return Response({"months": months, "month": month, "dashboard": None,
+                                 "can_load": False, "scope": "branch",
+                                 "detail": "No branch is assigned to your account."})
+            board["branches"] = [b for b in board["branches"] if b["code"] == mine]
+            board["movement"]["rows"] = [r for r in board["movement"]["rows"]
+                                         if r["code"] == mine]
+            board["reconciliation"] = []
         return Response({"months": months, "month": month, "dashboard": board,
-                         "my_branch": _my_branch(user),
+                         "my_branch": mine, "scope": "bank" if whole else "branch",
+                         "branch_count": count,
                          "proof": stored.get("proof"), "file_name": stored.get("file_name"),
                          "loaded_by": stored.get("loaded_by"), "loaded_at": stored.get("loaded_at"),
                          "can_load": can_load,
@@ -239,4 +263,26 @@ def check_and_save(data, file_name, who, apply):
         "file_name": file_name, "loaded_by": who,
         "loaded_at": datetime.datetime.now().isoformat(timespec="seconds")},
         file_name, who)
-    return 200, {"applied": True, "proof": summary, "month": month, "detail": head + "\nSaved."}
+    # The same file is the branch managers' scorecard Operating Profit feed
+    # (branch_accounts, one row a year) - one upload keeps both current.
+    feed = scorecard_feed(data, file_name, who)
+    return 200, {"applied": True, "proof": summary, "month": month,
+                 "detail": head + "\nSaved.\n" + feed}
+
+
+def scorecard_feed(data, file_name, who):
+    """Load the workbook into the scorecards' Operating Profit feed → a line
+    saying what it did."""
+    import io
+
+    from . import branch_accounts
+
+    try:
+        found = branch_accounts.read(io.BytesIO(data))
+    except Exception as exc:  # noqa: BLE001 - the dashboard is saved either way
+        return f"Branch managers' scorecards NOT updated: the file could not be read for them ({exc})."
+    if not found.get("ytd") or not found.get("latest_month"):
+        return "Branch managers' scorecards NOT updated: no branch PBT figures were found for them."
+    branch_accounts.save(found, file_name, who)
+    return (f"Branch managers' scorecards updated: Operating Profit to "
+            f"{found['year']}-{int(found['latest_month']):02d}, {len(found['ytd'])} branches.")
