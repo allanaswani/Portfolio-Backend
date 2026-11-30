@@ -88,60 +88,133 @@ class BranchPerformanceView(APIView):
                                         "latest day - set beside Finance's published month-end.")})
 
 
+JOB_KEY = "branch_pl_job:{}"
+JOB_SECONDS = 6 * 60 * 60
+#: The recompute follows formula chains thousands of calls deep; a web worker
+#: thread's stack is too small for that, so the job thread gets its own.
+JOB_STACK = 512 * 1024 * 1024
+
+
+def _job_set(job, **state):
+    from django.core.cache import cache
+
+    cache.set(JOB_KEY.format(job), state, JOB_SECONDS)
+
+
+def _run_job(job, data, file_name, who, apply):
+    from django.db import close_old_connections, connection
+
+    close_old_connections()
+    try:
+        status, body = check_and_save(data, file_name, who, apply)
+        _job_set(job, state="done", status=status, **body)
+    except Exception as exc:  # noqa: BLE001 - the reason is the answer
+        _job_set(job, state="done", status=500, applied=False,
+                 detail=f"The workbook could not be checked: {type(exc).__name__}: {exc}")
+    finally:
+        connection.close()
+
+
+def start_job(data, file_name, who, apply):
+    """Check (and, with ``apply``, save) the workbook in a background thread
+    → the job id. Its state is in the cache under :data:`JOB_KEY`."""
+    import threading
+    import uuid
+
+    job = uuid.uuid4().hex
+    _job_set(job, state="running", detail="Checking the workbook - this takes about a minute.")
+    old = threading.stack_size()
+    for size in (JOB_STACK, JOB_STACK // 2, JOB_STACK // 8):   # the largest the OS allows
+        try:
+            threading.stack_size(size)
+            break
+        except ValueError:
+            continue
+    try:
+        threading.Thread(target=_run_job, args=(job, data, file_name, who, apply),
+                         name=f"branch-pl-{job[:8]}", daemon=True).start()
+    finally:
+        threading.stack_size(old)
+    return job
+
+
 class BranchPerformanceUploadView(APIView):
+    """POST the workbook → 202 {"job"}; GET ``?job=`` → the job's state
+    ("running", or "done" with the check's answer and ``status``)."""
     permission_classes = [IsAuthenticated, InGroup(*LOADERS)]
     parser_classes = [MultiPartParser, FormParser]
     MAX_BYTES = 40 * 1024 * 1024
+    #: Tests set this False to run the job in the request.
+    BACKGROUND = True
+
+    def get(self, request):
+        from django.core.cache import cache
+
+        state = cache.get(JOB_KEY.format(request.query_params.get("job", "")))
+        if state is None:
+            return Response({"state": "missing",
+                             "detail": "That check is no longer known - load the file again."},
+                            status=404)
+        return Response(state)
 
     def post(self, request):
-        from . import branch_accounts as ba
-        from . import workbook_cards as wc
-
         upload = request.FILES.get("file")
         if upload is None:
             return Response({"file": "Choose the Branch Accounts workbook."}, status=400)
         if upload.size > self.MAX_BYTES:
             return Response({"file": "That file is over 40 MB."}, status=400)
-        try:
-            book = ba.read_workbook(upload.read())
-        except Exception as exc:  # noqa: BLE001 - the reason is the answer
-            return Response({"file": f"That workbook could not be read: {exc}"}, status=400)
-        month = ba.workbook_month(book)
-        if not month:
-            return Response({"file": "The workbook does not say its month "
-                                     "(Loan_Branch 2026!R1)."}, status=400)
-        proof = ba.proof(book)
-        summary = {s: {"same": same, "total": total,
-                       "first_differences": [list(map(str, d)) for d in diffs[:10]]}
-                   for s, (same, total, diffs) in proof.items()}
-        lines = [f"{s}: {v['same']} of {v['total']} figures recompute to the file's"
-                 for s, v in summary.items()]
-        agrees = all(v["same"] == v["total"] for v in summary.values())
-        head = f"Branch Accounts for {month}.\n" + "\n".join(lines)
-        if not agrees:
-            return Response({"applied": False, "proof": summary,
-                             "detail": head + "\nNot saved: every figure must recompute to "
-                                              "the file's own."}, status=400)
-        report = ba.report(book)
-        board = ba.dashboard(report)
-        if not board["branches"]:
-            return Response({"applied": False, "proof": summary,
-                             "detail": head + "\nNot saved: no branch rows were found in its "
-                                              "P&L Summary (Rank, Branch Code, Branch ...). "
-                                              "Is this Finance's Branch Accounts workbook?"},
-                            status=400)
-        head += (f"\n{len(board['branches'])} branches read; branch PBT year to date "
-                 f"KES {(board['total'].get('pbt') or 0) / 1000:,.1f}M.")
         apply = str(request.data.get("apply", "")).lower() in ("1", "true", "yes")
-        if not apply:
-            return Response({"applied": False, "proof": summary,
-                             "detail": head + "\nNothing has been saved yet."})
         who = getattr(request.user, "username", "")
-        wc.save_file(f"{ba.STORE}:{month}", {
-            "month": month, "report": report, "proof": summary,
-            "published": ba.published_balances(book, month),
-            "file_name": upload.name, "loaded_by": who,
-            "loaded_at": datetime.datetime.now().isoformat(timespec="seconds")},
-            upload.name, who)
-        return Response({"applied": True, "proof": summary, "month": month,
-                         "detail": head + "\nSaved."})
+        data = upload.read()
+        if not self.BACKGROUND:
+            status, body = check_and_save(data, upload.name, who, apply)
+            return Response(body, status=status)
+        job = start_job(data, upload.name, who, apply)
+        return Response({"job": job, "state": "running",
+                         "detail": "Checking the workbook - this takes about a minute."},
+                        status=202)
+
+
+def check_and_save(data, file_name, who, apply):
+    """Read, recompute and check Finance's workbook; save it when ``apply``
+    and every figure agrees → (http status, body)."""
+    from . import branch_accounts as ba
+    from . import workbook_cards as wc
+
+    try:
+        book = ba.read_workbook(data)
+    except Exception as exc:  # noqa: BLE001 - the reason is the answer
+        return 400, {"applied": False, "detail": f"That workbook could not be read: {exc}"}
+    month = ba.workbook_month(book)
+    if not month:
+        return 400, {"applied": False, "detail": "The workbook does not say its month "
+                                                 "(Loan_Branch 2026!R1)."}
+    proof = ba.proof(book)
+    summary = {s: {"same": same, "total": total,
+                   "first_differences": [list(map(str, d)) for d in diffs[:10]]}
+               for s, (same, total, diffs) in proof.items()}
+    lines = [f"{s}: {v['same']} of {v['total']} figures recompute to the file's"
+             for s, v in summary.items()]
+    head = f"Branch Accounts for {month}.\n" + "\n".join(lines)
+    if not all(v["same"] == v["total"] for v in summary.values()):
+        return 400, {"applied": False, "proof": summary,
+                     "detail": head + "\nNot saved: every figure must recompute to the file's own."}
+    report = ba.report(book)
+    board = ba.dashboard(report)
+    if not board["branches"]:
+        return 400, {"applied": False, "proof": summary,
+                     "detail": head + "\nNot saved: no branch rows were found in its P&L Summary "
+                                      "(Rank, Branch Code, Branch ...). Is this Finance's Branch "
+                                      "Accounts workbook?"}
+    head += (f"\n{len(board['branches'])} branches read; branch PBT year to date "
+             f"KES {(board['total'].get('pbt') or 0) / 1000:,.1f}M.")
+    if not apply:
+        return 200, {"applied": False, "proof": summary, "month": month,
+                     "detail": head + "\nNothing has been saved yet."}
+    wc.save_file(f"{ba.STORE}:{month}", {
+        "month": month, "report": report, "proof": summary,
+        "published": ba.published_balances(book, month),
+        "file_name": file_name, "loaded_by": who,
+        "loaded_at": datetime.datetime.now().isoformat(timespec="seconds")},
+        file_name, who)
+    return 200, {"applied": True, "proof": summary, "month": month, "detail": head + "\nSaved."}

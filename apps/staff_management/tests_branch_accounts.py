@@ -6,7 +6,9 @@ proof."""
 import datetime
 import io
 
-from django.test import SimpleTestCase, TestCase
+from unittest import mock
+
+from django.test import SimpleTestCase, TestCase, override_settings
 from openpyxl import Workbook
 
 from . import branch_accounts as ba
@@ -54,6 +56,11 @@ class BranchPerformanceScreenTests(TestCase):
         from django.contrib.auth.models import Group, User
         from rest_framework.test import APIClient
 
+        from . import branch_performance_views as bpv
+
+        patcher = mock.patch.object(bpv.BranchPerformanceUploadView, "BACKGROUND", False)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.client = APIClient()
         user = User.objects.create_user("finance.user")
         user.groups.add(Group.objects.get_or_create(name="finance")[0])
@@ -106,6 +113,26 @@ class BranchPerformanceScreenTests(TestCase):
         self.assertEqual(r.status_code, 400, r.data)
         self.assertIn("no branch rows", r.data["detail"])
         self.assertEqual(self.client.get(self.URL).data["months"], [])
+
+    @override_settings(CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}})
+    def test_the_check_runs_in_the_background_and_is_polled(self):
+        import time
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from . import branch_performance_views as bpv
+
+        with mock.patch.object(bpv.BranchPerformanceUploadView, "BACKGROUND", True):
+            r = self.client.post(self.URL + "upload/", {"file": SimpleUploadedFile("ba.xlsx", workbook())},
+                                 format="multipart")
+        self.assertEqual(r.status_code, 202, r.data)
+        for _ in range(100):
+            state = self.client.get(self.URL + "upload/", {"job": r.data["job"]}).data
+            if state["state"] == "done":
+                break
+            time.sleep(0.1)
+        self.assertEqual(state["state"], "done")
+        self.assertEqual(state["status"], 200, state)
+        self.assertIn("Nothing has been saved yet", state["detail"])
+        self.assertEqual(self.client.get(self.URL + "upload/", {"job": "nope"}).status_code, 404)
 
     def test_others_cannot_read_or_load(self):
         from django.contrib.auth.models import User
