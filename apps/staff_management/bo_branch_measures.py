@@ -15,8 +15,12 @@ months before it are the desk's sheet.
 
 A BOM, CSO or teller gets the branch's rate; the Ultimate CSO and the Diaspora
 CSM their segment's, as the template's RE_activation row puts them
-("ULTIMATE", "DIASPORA"). Segments are on the desk's sheet only: no segment
-count has been matched to it yet, so the month being lived through has none.
+("ULTIMATE", "DIASPORA"). For the month being lived through, Ultimate is the
+dormant accounts of customers on ``customers.segment`` PRIVATE - the Digital
+Mondays report's ULTIMATE: 1,034 on 30 Nov 2026 against the desk's October
+1,006 (985 in September), as Commercial = LARGE ENTERPRISES gave 246 against
+243. Diaspora's four segments gave 1,685 against 1,606, which is not a match,
+so Diaspora's month being lived through still has none.
 
 **CASA** ("Open 4 funded accounts") - accounts the person opened this year
 that are funded, are not take-on accounts and are not on the STAFF customer
@@ -62,6 +66,8 @@ _SEGMENTS = {
     "COMMERCIAL": (904, [183, 188, 188, 197, 201, 200, 167, 213, 244, 243]),
 }
 SHEET_YEAR = 2026
+#: Segment -> customers.segment values whose dormant count matched the desk.
+LIVE_SEGMENTS = {"ultimate": ("PRIVATE",)}
 
 
 def _key(name):
@@ -102,6 +108,28 @@ def _live_dormant():
     return found
 
 
+def _live_dormant_segment(key):
+    """Dormant accounts now of customers on the segment's values, or None."""
+    from django.core.cache import cache
+    from django.db import connection, transaction
+
+    cache_key = f"bo_dormant_segment:{key}"
+    found = cache.get(cache_key)
+    if found is None:
+        try:
+            with transaction.atomic(), connection.cursor() as cur:
+                cur.execute("""
+                    SELECT count(*) FROM accounts a
+                    JOIN customers c ON c.cust_id = a.cust_id
+                    WHERE upper(trim(a.account_status)) = 'DORMANT'
+                      AND trim(c.segment) = ANY(%s)""", [list(LIVE_SEGMENTS[key])])
+                found = int(cur.fetchone()[0])
+        except Exception:  # noqa: BLE001 - no deposit book, no live figure
+            return None
+        cache.set(cache_key, found, 3600)
+    return found
+
+
 def dormancy(as_at, places, today=None):
     """The dormancy rate at ``as_at``'s month -> (rate, how) or (None, "").
 
@@ -121,6 +149,11 @@ def dormancy(as_at, places, today=None):
         if as_at.year == SHEET_YEAR and as_at.month <= len(months):
             return months[as_at.month - 1] / base, "the desk's dormancy sheet"
         current = (as_at.year, as_at.month) == (today.year, today.month)
+        if current and key in LIVE_SEGMENTS:
+            n = _live_dormant_segment(key)
+            if n is not None:
+                return n / base, (f"dormant {key.title()} accounts in the deposit "
+                                  f"book today")
         if current and key not in {k.lower() for k in _SEGMENTS}:
             n = _live_dormant().get(key)
             if n is not None:

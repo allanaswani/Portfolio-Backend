@@ -4656,6 +4656,27 @@ def live_card(sales_code, engine_card, as_at):
                     written[wl["row"]] = float(value)
                     measured[wl["row"]] = how
                     continue
+        if (spec.book == BACK_OFFICE and _key(wl["feed"]) == "rboaccounterrors"):
+            # The Ultimate CSO's Errors: returned actions over actions by the
+            # iApply login the template's own row names, in the month - the
+            # desk's figure for every month Jan-Sep 2026 (segment_cards).
+            from . import segment_cards as sc
+
+            if holder.sheet in sc.ERRORS_SHEETS:
+                row = _template_row(template_live, wl["feed"], code, 0, person)
+                login = str(row[1] or "").strip() if row and len(row) > 1 else ""
+                value = sc.returned_share(login, as_at.year, month)
+                if value is not None:
+                    prior[wl["row"]] = (wl["feed"], 0, _get_template(
+                        template_live, wl["feed"], code, month, 0, person))
+                    if _put_template(template_live, wl["feed"], code, month,
+                                     float(value), 0, person):
+                        live_rows.add(wl["row"])
+                        written[wl["row"]] = float(value)
+                        measured[wl["row"]] = (
+                            f"applications returned on your iApply actions "
+                            f"({login.upper()}), the month's own share")
+                        continue
         if spec.book == BACK_OFFICE and _key(wl["feed"]) in BO_AUDIT_SHEETS:
             # Internal Audit's branch return (audit_returns), loaded on
             # Scorecards -> Audit returns. The desk's two audit sheets are that

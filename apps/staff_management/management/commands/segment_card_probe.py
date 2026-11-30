@@ -43,6 +43,8 @@ class Command(BaseCommand):
         parser.add_argument("--year", type=int, default=2026)
         parser.add_argument("--skip-diary", action="store_true",
                             help="leave out the transaction_diary scan (slow)")
+        parser.add_argument("--only", choices=("activity", "tat", "casa"),
+                            help="one part only")
 
     def handle(self, *args, **options):
         from apps.staff_management import workbook_cards as wc
@@ -75,11 +77,17 @@ class Command(BaseCommand):
                               f"segment {segment}")
             self.stdout.write(f"{segment} RMs (staff_unit): {len(rms.get(segment, []))} "
                               f"{sorted(rms.get(segment, []))}")
-        if not options["skip_diary"]:
+        only = options.get("only")
+        if only in (None, "activity") and not options["skip_diary"]:
             self._activity(desk)
-        self._tat_and_errors(desk, logins, rms)
-        self._dormancy()
-        self._casa(desk, rms)
+        if only in (None, "tat"):
+            self._tat_by_segment(desk)
+        if only is None:
+            self._tat_and_errors(desk, logins, rms)
+            self._dormancy()
+        if only in (None, "casa"):
+            self._casa(desk, rms)
+            self._casa_by_list(desk)
 
     # ── helpers ──────────────────────────────────────────────────────────
     def _table(self, title, desk_row, columns):
@@ -217,3 +225,62 @@ class Command(BaseCommand):
             self._table(f"{role} CASA (funded accounts by {segment} RMs, year to date)",
                         desk.get((role, "CASA")),
                         {"total": total, "per RM": mean_all, "per selling RM": mean_active})
+
+    # ── Account_Opening_UB by every banking_segment value ────────────────
+    def _tat_by_segment(self, desk):
+        rows = self._query("""
+            SELECT coalesce(banking_segment, '(none)'),
+                   extract(month FROM action_date)::int,
+                   AVG(tat_days) FILTER (WHERE tat_days <> 0), count(*)
+            FROM account_tat_individuals_application_data_dump
+            WHERE action_date >= %s AND action_date < %s
+            GROUP BY 1, 2""", [datetime.date(self.year, 1, 1),
+                               datetime.date(self.year + 1, 1, 1)])
+        cols, sizes = {}, {}
+        for seg, m, avg, n in rows or []:
+            cols.setdefault(seg, {})[m] = float(avg) if avg is not None else None
+            sizes[seg] = sizes.get(seg, 0) + int(n)
+        self.stdout.write("\n-- banking_segment values this year (steps): "
+                          + ", ".join(f"{k} {v}" for k, v in sorted(sizes.items())))
+        self._table("CSO_UB Account_Opening_UB by banking_segment (mean non-zero step TAT)",
+                    desk.get(("CSO_UB", "Account_Opening_UB")), cols)
+
+    # ── CASA over the sales workbook List's segment RMs ──────────────────
+    def _casa_by_list(self, desk):
+        from apps.staff_management import bo_branch_measures as bm
+        from apps.staff_management import workbook_cards as wc
+
+        spec = wc.SPECS[wc.SALES]
+        book = wc.saved(spec.files[0], self.year) or {}
+        name = wc._sheet_named(book, "List")
+        rows = (book.get(name) or [])[1:] if name else []
+        c = spec.list_cols
+        by_seg = {"ULTIMATE": {}, "DIASPORA": {}}
+        roles = set()
+        for r in rows:
+            if len(r) <= max(c["code"], c["role"]):
+                continue
+            role = str(r[c["role"]] or "").upper()
+            code = str(r[c["code"]] or "").strip().upper()
+            for seg in by_seg:
+                if seg in role and code:
+                    by_seg[seg][code] = role
+                    roles.add(role)
+        self.stdout.write(f"\n-- sales List roles used: {sorted(roles)}")
+        found = {m: bm.funded_accounts(self.year, m) for m in self.months}
+        for role, seg in CARDS:
+            codes = sorted(by_seg[seg])
+            self.stdout.write(f"\n{role}: {len(codes)} {seg} RMs on the sales List")
+            self.stdout.write("code        " + " ".join(f"{m:>5}" for m in self.months))
+            for code in codes:
+                self.stdout.write(f"{code:<11} " + " ".join(
+                    f"{(found[m] or {}).get(code, 0):>5}" for m in self.months))
+            total = {m: sum((found[m] or {}).get(k, 0) for k in codes) for m in self.months}
+            per = {m: (total[m] / len(codes)) if codes else None for m in self.months}
+            per_seller = {}
+            for m in self.months:
+                sold = [(found[m] or {}).get(k, 0) for k in codes]
+                sold = [n for n in sold if n]
+                per_seller[m] = (sum(sold) / len(sold)) if sold else None
+            self._table(f"{role} CASA over the List's {seg} RMs", desk.get((role, "CASA")),
+                        {"total": total, "per RM": per, "per selling RM": per_seller})

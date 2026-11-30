@@ -18,6 +18,12 @@ the segment's row of the desk's Digital Mondays report (``digital_mondays.py``,
 
 Read-only. Nothing here is on a card until segment_card_probe has shown it
 gives the desk's January-September figures.
+
+**Errors** (RBO_Account_Errors on the Ultimate CSO's card) IS on the card:
+returned actions over all actions by the person's iApply login, in the
+month, every segment - the desk's figure in each of January to September
+2026 for Anne Muthama (AMUTHAMA): 0, 0.0769, 0, 0, 0.25, 0, 0, 0.0667,
+0.0323 (segment_card_probe, 30 Nov 2026).
 """
 from __future__ import annotations
 
@@ -65,7 +71,7 @@ WITH seg AS (
 SELECT s.segment,
        date_trunc('month', t.tmstamp::timestamp)::date AS month,
        count(DISTINCT t.fk_customercust_id)
-           FILTER (WHERE t.i_id_justific NOT IN %(excluded)s) AS active,
+           FILTER (WHERE t.i_id_justific NOT IN (__EXCLUDED__)) AS active,
        count(DISTINCT t.fk_customercust_id)
            FILTER (WHERE lower(t.trx_usr) LIKE '%%koce%%'
                       OR lower(t.trx_usr) LIKE '%%esb%%') AS digital
@@ -75,6 +81,12 @@ WHERE t.tmstamp::timestamp::date >= %(start)s
   AND t.tmstamp::timestamp::date < %(end)s
 GROUP BY 1, 2
 """
+# Written into the statement as the report writes it - quoted literals - so
+# the comparison is the report's whatever type i_id_justific has. (A bound
+# tuple is not expanded by psycopg 3: the first run on the server failed on
+# it.) The codes are this module's own digits, never input.
+ACTIVITY_SQL = ACTIVITY_SQL.replace(
+    "__EXCLUDED__", ", ".join(f"'{c}'" for c in EXCLUDED_JUSTIFIC))
 
 
 def activity_counts(year, raw_segments, timeout_ms=1_200_000):
@@ -85,7 +97,7 @@ def activity_counts(year, raw_segments, timeout_ms=1_200_000):
     with transaction.atomic(), connection.cursor() as cur:
         cur.execute(f"SET LOCAL statement_timeout = {int(timeout_ms)}")
         cur.execute(ACTIVITY_SQL, {
-            "raw": list(raw_segments), "excluded": EXCLUDED_JUSTIFIC,
+            "raw": list(raw_segments),
             "start": datetime.date(year - 1, 12, 1),
             "end": datetime.date(year + 1, 1, 1)})
         return {(seg, month): (int(active or 0), int(digital or 0))
@@ -103,3 +115,38 @@ def scores(by_month, growth, year, upto):
             continue
         out[m] = (by_month.get(datetime.date(year, m, 1), 0) - base) / step
     return out
+
+
+#: The cards whose RBO_Account_Errors line is proven to be :func:`returned_share`.
+ERRORS_SHEETS = {"CSO_UB_SCORECARD"}
+
+
+def returned_share(login, year, month, timeout_ms=15_000):
+    """Returned actions / actions by one iApply login in one month, or None
+    when the login actioned nothing then (or the table cannot be read)."""
+    from django.core.cache import cache
+    from django.db import connection, transaction
+
+    user = str(login or "").strip().upper()
+    if not user:
+        return None
+    key = f"segment_cards:errors:{user}:{year}-{month:02d}"
+    kept = cache.get(key)
+    if kept is not None:
+        return kept[0]
+    start = datetime.date(year, month, 1)
+    end = datetime.date(year + (month == 12), month % 12 + 1, 1)
+    try:
+        with transaction.atomic(), connection.cursor() as cur:
+            cur.execute(f"SET LOCAL statement_timeout = {int(timeout_ms)}")
+            cur.execute("""
+                SELECT count(*) FILTER (WHERE returned_application), count(*)
+                FROM account_tat_individuals_application_data_dump
+                WHERE upper(trim(action_user)) = %s
+                  AND action_date >= %s AND action_date < %s""", [user, start, end])
+            returned, actions = cur.fetchone()
+    except Exception:  # noqa: BLE001 - the desk's figure stands
+        return None
+    value = (int(returned or 0) / int(actions)) if actions else None
+    cache.set(key, [value], 3600)
+    return value

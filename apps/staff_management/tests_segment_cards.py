@@ -31,3 +31,34 @@ class SegmentScoreTests(SimpleTestCase):
         self.assertEqual(len(sc.EXCLUDED_JUSTIFIC), len(set(sc.EXCLUDED_JUSTIFIC)))
         self.assertIn("31810", sc.EXCLUDED_JUSTIFIC)
         self.assertIn("0", sc.EXCLUDED_JUSTIFIC)
+
+
+class UltimateDormancyTests(SimpleTestCase):
+
+    def test_the_month_being_lived_through_reads_the_private_segment(self):
+        from unittest import mock
+
+        from . import bo_branch_measures as bm
+
+        with mock.patch.object(bm, "_live_dormant_segment", return_value=1034) as got:
+            rate, how = bm.dormancy(D(2026, 11, 30), ("ULTIMATE", "Rehani"),
+                                    today=D(2026, 11, 30))
+        got.assert_called_once_with("ultimate")
+        self.assertAlmostEqual(rate, 1034 / 5050)
+        self.assertIn("Ultimate", how)
+
+    def test_diaspora_has_no_live_month_and_october_is_the_desks(self):
+        from . import bo_branch_measures as bm
+
+        self.assertEqual(bm.dormancy(D(2026, 11, 30), ("DIASPORA",),
+                                     today=D(2026, 11, 30)), (None, ""))
+        rate, how = bm.dormancy(D(2026, 10, 31), ("ULTIMATE",), today=D(2026, 11, 30))
+        self.assertAlmostEqual(rate, 1006 / 5050)
+        self.assertEqual(how, "the desk's dormancy sheet")
+
+
+class ErrorsShareTests(SimpleTestCase):
+
+    def test_no_login_is_no_figure(self):
+        self.assertIsNone(sc.returned_share("", 2026, 11))
+        self.assertEqual(sc.ERRORS_SHEETS, {"CSO_UB_SCORECARD"})
