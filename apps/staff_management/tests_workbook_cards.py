@@ -2045,10 +2045,32 @@ class RoleAfterChangeTests(SimpleTestCase):
         roster = {"IO3870": ("Ivan Ombiru", "CSO", "RiverRoad", "3870", True)}
         entry = [{"reason": "role_change", "from": "2026-10"}]
         spec = wc.SPECS[wc.BACK_OFFICE]
-        self.assertEqual(self._call(entry, roster, datetime.date(2026, 11, 24)),
+        self.assertEqual(self._call(entry, roster, datetime.date(2026, 11, 24))[:2],
                          ("CSO", spec.role_sheets["CSO"]))
         # September is the List's: no change.
         self.assertIsNone(self._call(entry, roster, datetime.date(2026, 9, 30)))
+
+    def test_after_an_acting_period_ends_the_rosters_role_and_branch(self):
+        # Joseph Kinuthia (JKK3227): acting BOM Naivasha May-Aug 2026, a CSO
+        # at Embu on the roster; the List still says BOM Naivasha.
+        from unittest import mock
+
+        from . import workbook_cards as wc
+
+        spec = wc.SPECS[wc.BACK_OFFICE]
+        holder = type("H", (), {"sales_code": "JKK3227", "role": "BOM"})()
+        book = {"cards": {sheet: {} for sheet in spec.role_sheets.values()},
+                "tables": {"List": [["PF", "Code", "Name", "Role", "Branch"],
+                                    [3227, "JKK3227", "Joseph Kinuthia", "BOM", "Naivasha"],
+                                    [1, "X1", "Other", "CSO", "Embu"]]}}
+        roster = {"JKK3227": ("Joseph Kinuthia", "CSO", "EMBU BRANCH", "3227", True)}
+        acting = [{"reason": "acting", "from": "2026-05", "to": "2026-08"}]
+        with mock.patch.object(wc, "proration", return_value={"JKK3227": acting}), \
+                mock.patch.object(wc, "roster_roles", return_value=roster):
+            october = wc.role_after_change(spec, book, holder, datetime.date(2026, 10, 31))
+            august = wc.role_after_change(spec, book, holder, datetime.date(2026, 8, 31))
+        self.assertEqual(october, ("CSO", spec.role_sheets["CSO"], "Embu"))
+        self.assertIsNone(august)          # still acting: the List's BOM stands
 
     def test_no_recorded_change_the_list_stands(self):
         roster = {"IO3870": ("Ivan Ombiru", "CSO", "RiverRoad", "3870", True)}

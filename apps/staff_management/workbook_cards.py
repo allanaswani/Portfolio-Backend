@@ -2548,9 +2548,18 @@ def role_after_change(spec, book, holder, month):
     A role in the same family as the List's stands, as it always has."""
     if spec.book != BACK_OFFICE:
         return None
-    entries = [e for e in (proration().get((holder.sales_code or "").upper()) or [])
-               if e.get("reason") in ("role_change", "promotion") and _ym(e.get("from"))]
-    started = [e for e in entries if _ym(e["from"]) <= (month.year, month.month)]
+    now = (month.year, month.month)
+    entries = proration().get((holder.sales_code or "").upper()) or []
+    # A role change or promotion: from its month on. An ACTING period: from
+    # the month after it ends - the person is back in their own role. Joseph
+    # Kinuthia (JKK3227) acted as BOM Naivasha May-Aug 2026 and was a CSO at
+    # Embu after it; the desk's List still had him as BOM Naivasha, and the
+    # acting entry moved nothing, so October and November scored him as BOM.
+    started = [e for e in entries
+               if (e.get("reason") in ("role_change", "promotion")
+                   and _ym(e.get("from")) and _ym(e["from"]) <= now)
+               or (e.get("reason") == "acting" and _ym(e.get("to"))
+                   and _ym(e["to"]) < now)]
     if not started:
         return None
     found = roster_roles().get(holder.sales_code)
@@ -2562,7 +2571,14 @@ def role_after_change(spec, book, holder, month):
                 and ROLE_FAMILIES.get(role) == ROLE_FAMILIES.get(holder.role))
             or spec.role_sheets[role] not in (book.get("cards") or {})):
         return None
-    return role, spec.role_sheets[role]
+    # The roster's branch too, in the List's own spelling (the card looks
+    # targets up by branch); a branch the List never spells leaves the List's.
+    grid = (book.get("tables") or {}).get("List") or []
+    col = spec.list_cols.get("branch")
+    list_branches = sorted({str(r[col]).strip() for r in grid[1:]
+                            if col is not None and len(r) > col and str(r[col] or "").strip()})
+    branch = _list_branch(found[2], list_branches) if found[2] else None
+    return role, spec.role_sheets[role], branch
 
 
 def holders(book, keep_off=False):
@@ -4111,7 +4127,9 @@ def live_card(sales_code, engine_card, as_at):
         as_at = first_this - datetime.timedelta(days=1)
     changed = role_after_change(spec, book, holder, as_at)
     if changed:
-        holder.role, holder.sheet = changed
+        holder.role, holder.sheet = changed[0], changed[1]
+        if len(changed) > 2 and changed[2]:
+            holder.branch = changed[2]
     if as_at.year != book_year(book):
         return None
     month = as_at.month
