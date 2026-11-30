@@ -46,16 +46,20 @@ def _my_branch(user):
 def _months():
     from .models import BoWorkbookFile
 
-    prefix = "branch_accounts:"
-    return sorted((k[len(prefix):] for k in BoWorkbookFile.objects.filter(
-        kind__startswith=prefix).values_list("kind", flat=True)), reverse=True)
+    import re
+    from . import branch_pl as ba
+
+    prefix = f"{ba.STORE}:"
+    found = (k[len(prefix):] for k in BoWorkbookFile.objects.filter(
+        kind__startswith=prefix).values_list("kind", flat=True))
+    return sorted((m for m in found if re.fullmatch(r"\d{4}-\d{2}", m)), reverse=True)
 
 
 class BranchPerformanceView(APIView):
     permission_classes = [IsAuthenticated, InGroup(*READERS)]
 
     def get(self, request):
-        from . import branch_accounts as ba
+        from . import branch_pl as ba
         from . import workbook_cards as wc
 
         months = _months()
@@ -88,17 +92,29 @@ class BranchPerformanceView(APIView):
                                         "latest day - set beside Finance's published month-end.")})
 
 
+#: A check's state is a row in the shared database (BoWorkbookFile), not the
+#: cache: the poll can land on another worker - or the other app host - and
+#: must still find it.
 JOB_KEY = "branch_pl_job:{}"
-JOB_SECONDS = 6 * 60 * 60
 #: The recompute follows formula chains thousands of calls deep; a web worker
 #: thread's stack is too small for that, so the job thread gets its own.
 JOB_STACK = 512 * 1024 * 1024
 
 
 def _job_set(job, **state):
-    from django.core.cache import cache
+    from .models import BoWorkbookFile
 
-    cache.set(JOB_KEY.format(job), state, JOB_SECONDS)
+    BoWorkbookFile.objects.update_or_create(kind=JOB_KEY.format(job),
+                                            defaults={"payload": state})
+
+
+def _job_get(job):
+    from .models import BoWorkbookFile
+
+    if not job:
+        return None
+    row = BoWorkbookFile.objects.filter(kind=JOB_KEY.format(job)).first()
+    return row.payload if row is not None else None
 
 
 def _run_job(job, data, file_name, who, apply):
@@ -117,11 +133,19 @@ def _run_job(job, data, file_name, who, apply):
 
 def start_job(data, file_name, who, apply):
     """Check (and, with ``apply``, save) the workbook in a background thread
-    → the job id. Its state is in the cache under :data:`JOB_KEY`."""
+    → the job id. Its state is a BoWorkbookFile row, :data:`JOB_KEY`."""
     import threading
     import uuid
 
-    job = uuid.uuid4().hex
+    from django.utils import timezone
+
+    from .models import BoWorkbookFile
+
+    # Yesterday's checks are done with.
+    BoWorkbookFile.objects.filter(
+        kind__startswith=JOB_KEY.format(""),
+        loaded_at__lt=timezone.now() - datetime.timedelta(days=1)).delete()
+    job = uuid.uuid4().hex[:16]
     _job_set(job, state="running", detail="Checking the workbook - this takes about a minute.")
     old = threading.stack_size()
     for size in (JOB_STACK, JOB_STACK // 2, JOB_STACK // 8):   # the largest the OS allows
@@ -148,9 +172,7 @@ class BranchPerformanceUploadView(APIView):
     BACKGROUND = True
 
     def get(self, request):
-        from django.core.cache import cache
-
-        state = cache.get(JOB_KEY.format(request.query_params.get("job", "")))
+        state = _job_get(request.query_params.get("job", ""))
         if state is None:
             return Response({"state": "missing",
                              "detail": "That check is no longer known - load the file again."},
@@ -178,7 +200,7 @@ class BranchPerformanceUploadView(APIView):
 def check_and_save(data, file_name, who, apply):
     """Read, recompute and check Finance's workbook; save it when ``apply``
     and every figure agrees → (http status, body)."""
-    from . import branch_accounts as ba
+    from . import branch_pl as ba
     from . import workbook_cards as wc
 
     try:

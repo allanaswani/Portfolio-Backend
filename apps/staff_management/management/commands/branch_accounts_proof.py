@@ -15,7 +15,7 @@ class Command(BaseCommand):
         parser.add_argument("path")
 
     def handle(self, *args, **opts):
-        from apps.staff_management import branch_accounts as ba
+        from apps.staff_management import branch_pl as ba
 
         with open(opts["path"], "rb") as f:
             book = ba.read_workbook(f.read())
