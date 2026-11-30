@@ -9,6 +9,7 @@ from . import dsr_views as dsr
 from . import tl_views as tl
 from . import targets_views as tv
 from . import employee_master_views as emv
+from . import branch_performance_views as bp
 
 urlpatterns = [
     # ── DMC performance targets (feed the target-vs-actual KPI tiles) ─────────
@@ -22,6 +23,8 @@ urlpatterns = [
     path("team-leaders/upsert/",     tl.TeamLeaderBranchUpsertView.as_view()),
     # ── Legacy scorecard automation engine (parallel subsystem, sc_* tables) ──
     path("scorecard-automation/", include("apps.staff_management.scorecard_automation.urls")),
+    path("branch-performance/upload/", bp.BranchPerformanceUploadView.as_view()),
+    path("branch-performance/", bp.BranchPerformanceView.as_view()),
 
     # ── DSR seller-code allocation (Administration module) ────────────────────
     path("dsr-role-team-leaders/",         dsr.DSRRoleTeamLeaderListView.as_view()),

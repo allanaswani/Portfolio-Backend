@@ -177,6 +177,100 @@ def evaluate(book, sheet, r, c, shared):
     return ev.cell(r, c)
 
 
+STORE = "branch_accounts"
+SHOWN = ("P&L Summary", "Branch_PBT_Movement", "Graph")
+
+
+def workbook_month(book):
+    """The month the workbook reports (Loan_Branch 2026!R1, a date) → "YYYY-MM"."""
+    v = wc._at(book["tables"].get("Loan_Branch 2026") or [], 0, 17)
+    if wc._num(v):
+        d = wc._from_serial(v)
+        return f"{d.year:04d}-{d.month:02d}"
+    return None
+
+
+def report(book):
+    """The shown sheets as tables of values - every formula cell worked out."""
+    old = sys.getrecursionlimit()
+    sys.setrecursionlimit(max(old, 20000))
+    shared = {"evals": {}, "index": {}}
+    out = {}
+    try:
+        for sheet in SHOWN:
+            card = book["cards"].get(sheet)
+            if not card:
+                continue
+            grid = [list(r) for r in card["grid"]]
+            for key in card["f"]:
+                r, c = (int(x) for x in key.split(","))
+                while len(grid) <= r:
+                    grid.append([])
+                while len(grid[r]) <= c:
+                    grid[r].append(None)
+                v = evaluate(book, sheet, r, c, shared)
+                grid[r][c] = (v.code if isinstance(v, wc.Err)
+                              else v if isinstance(v, (int, float, str)) or v is None else str(v))
+            out[sheet] = [[x if not isinstance(x, dict) else x.get("e") for x in row]
+                          for row in grid]
+    finally:
+        sys.setrecursionlimit(old)
+    return out
+
+
+def branch_balances(month=None):
+    """Branch deposit and loan balances from Postgres at a month end (or the
+    latest day when ``month`` is the running one) → {brn_code: {"deposits",
+    "loans"}}. The rules that came closest to Finance's published October
+    figures (probe, 30 Nov 2026): deposits = daily_balance_movement by
+    brn_code, positive balances, internal/virtual accounts out (12 of 22
+    branches within 0.05%); loans = loan_daily_balance_movement by brn_code,
+    every row (exact at 3, within 0.5% at 8 more)."""
+    from django.db import connection, transaction
+
+    today = datetime.date.today()
+    if month is None or month == f"{today.year:04d}-{today.month:02d}":
+        col = "yester_1_bal"
+    else:
+        y, m = (int(x) for x in month.split("-"))
+        col = f"{('jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec')[m - 1]}_{y % 100:02d}_bal"
+    out = {}
+    with transaction.atomic(), connection.cursor() as cur:
+        cur.execute("SET LOCAL statement_timeout = 120000")
+        cur.execute(f"SELECT brn_code::text, SUM({col}) FROM daily_balance_movement "
+                    f"WHERE COALESCE(customer_segment,'') NOT IN ('INTERNAL ACCOUNTS','VIRTUAL') "
+                    f"AND {col} > 0 GROUP BY 1")
+        for code, v in cur.fetchall():
+            out.setdefault(str(code).strip(), {})["deposits"] = float(v or 0)
+        cur.execute(f"SELECT brn_code::text, SUM(ABS({col})) FROM loan_daily_balance_movement "
+                    f"GROUP BY 1")
+        for code, v in cur.fetchall():
+            out.setdefault(str(code).strip(), {})["loans"] = float(v or 0)
+    return out
+
+
+def published_balances(book, month):
+    """Finance's published EOM balances per branch for ``month`` ("YYYY-MM")
+    off Deposit_/Loan_Branch 2026 (rows 3-25, months in row 2 from D)."""
+    out = {}
+    for sheet, key in (("Deposit_Branch 2026", "deposits"), ("Loan_Branch 2026", "loans")):
+        grid = book["tables"].get(sheet) or []
+        head = grid[1] if len(grid) > 1 else []
+        col = None
+        for i, v in enumerate(head):
+            if wc._num(v):
+                d = wc._from_serial(v)
+                if f"{d.year:04d}-{d.month:02d}" == month:
+                    col = i
+        if col is None:
+            continue
+        for row in grid[2:25]:
+            if len(row) > col and row[1] is not None and wc._num(row[col]) and abs(row[col]) > 1000:
+                code = str(row[1]).replace(".0", "").strip()
+                out.setdefault(code, {"name": str(row[2] or "").strip()})[key] = float(row[col])
+    return out
+
+
 def proof(book, sheets=REPORT, tolerance=0.5):
     """Every formula cell on the report sheets, recomputed from the workbook's
     own inputs, beside the value Finance's file holds → {sheet: (same, total,

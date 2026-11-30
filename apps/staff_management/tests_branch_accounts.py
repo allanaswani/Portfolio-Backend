@@ -6,7 +6,7 @@ proof."""
 import datetime
 import io
 
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, TestCase
 from openpyxl import Workbook
 
 from . import branch_accounts as ba
@@ -37,9 +37,52 @@ def workbook(tb_amount_rehani=100.0, cached_ok=True):
                    f"=INDEX('This Month-BS & PL'!$B$3:$C$3,MATCH(B{i},'This Month-BS & PL'!$B$1:$C$1,0))"])
     mv = wb.create_sheet("Branch_PBT_Movement")
     mv["A1"], mv["B1"] = "Total", "=SUM('P&L Summary'!C2:C3)"
+    lb = wb.create_sheet("Loan_Branch 2026")
+    lb["R1"] = datetime.datetime(2026, 10, 1)          # the month the workbook reports
+    lb.append([])
+    lb["B2"], lb["C2"], lb["D2"] = "Branch Code", "Branch", datetime.datetime(2026, 10, 1)
+    lb["B3"], lb["C3"], lb["D3"] = 200, "Rehani", 18962966570.0
     out = io.BytesIO()
     wb.save(out)
     return out.getvalue()
+
+
+class BranchPerformanceScreenTests(TestCase):
+    URL = "/staff_management/branch-performance/"
+
+    def setUp(self):
+        from django.contrib.auth.models import Group, User
+        from rest_framework.test import APIClient
+
+        self.client = APIClient()
+        user = User.objects.create_user("finance.user")
+        user.groups.add(Group.objects.get_or_create(name="finance")[0])
+        self.client.force_authenticate(user)
+
+    def test_upload_check_save_and_show(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        data = workbook()
+        r = self.client.post(self.URL + "upload/", {"file": SimpleUploadedFile("ba.xlsx", data)},
+                             format="multipart")
+        self.assertEqual(r.status_code, 200, r.data)
+        self.assertIn("Branch Accounts for 2026-10", r.data["detail"])
+        self.assertIn("Nothing has been saved yet", r.data["detail"])
+        r = self.client.post(self.URL + "upload/", {"file": SimpleUploadedFile("ba.xlsx", data),
+                                                    "apply": "1"}, format="multipart")
+        self.assertTrue(r.data["applied"])
+        shown = self.client.get(self.URL).data
+        self.assertEqual(shown["months"], ["2026-10"])
+        pl = shown["report"]["P&L Summary"]
+        self.assertEqual(pl[1][2], 100.0)       # Rehani's interest, computed
+        self.assertEqual(pl[1][0], 1.0)         # its rank
+
+    def test_others_cannot_read_or_load(self):
+        from django.contrib.auth.models import User
+
+        self.client.force_authenticate(User.objects.create_user("some.one"))
+        self.assertEqual(self.client.get(self.URL).status_code, 403)
+        self.assertEqual(self.client.post(self.URL + "upload/", {}).status_code, 403)
 
 
 class BranchAccountsTests(SimpleTestCase):
