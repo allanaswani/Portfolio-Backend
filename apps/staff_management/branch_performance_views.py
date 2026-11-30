@@ -122,13 +122,23 @@ class BranchPerformanceUploadView(APIView):
             return Response({"applied": False, "proof": summary,
                              "detail": head + "\nNot saved: every figure must recompute to "
                                               "the file's own."}, status=400)
+        report = ba.report(book)
+        board = ba.dashboard(report)
+        if not board["branches"]:
+            return Response({"applied": False, "proof": summary,
+                             "detail": head + "\nNot saved: no branch rows were found in its "
+                                              "P&L Summary (Rank, Branch Code, Branch ...). "
+                                              "Is this Finance's Branch Accounts workbook?"},
+                            status=400)
+        head += (f"\n{len(board['branches'])} branches read; branch PBT year to date "
+                 f"KES {(board['total'].get('pbt') or 0) / 1000:,.1f}M.")
         apply = str(request.data.get("apply", "")).lower() in ("1", "true", "yes")
         if not apply:
             return Response({"applied": False, "proof": summary,
                              "detail": head + "\nNothing has been saved yet."})
         who = getattr(request.user, "username", "")
         wc.save_file(f"{ba.STORE}:{month}", {
-            "month": month, "report": ba.report(book), "proof": summary,
+            "month": month, "report": report, "proof": summary,
             "published": ba.published_balances(book, month),
             "file_name": upload.name, "loaded_by": who,
             "loaded_at": datetime.datetime.now().isoformat(timespec="seconds")},

@@ -92,6 +92,21 @@ class BranchPerformanceScreenTests(TestCase):
         self.assertFalse(shown["can_load"])
         self.assertEqual(self.client.post(self.URL + "upload/", {}).status_code, 403)
 
+    def test_a_file_with_no_branch_rows_is_refused(self):
+        import io
+        import openpyxl
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        wb = openpyxl.load_workbook(io.BytesIO(workbook()))
+        wb["P&L Summary"]["B1"] = "Code"          # no "Branch Code" heading: no branches
+        out = io.BytesIO()
+        wb.save(out)
+        r = self.client.post(self.URL + "upload/", {"file": SimpleUploadedFile("x.xlsx", out.getvalue()),
+                                                    "apply": "1"}, format="multipart")
+        self.assertEqual(r.status_code, 400, r.data)
+        self.assertIn("no branch rows", r.data["detail"])
+        self.assertEqual(self.client.get(self.URL).data["months"], [])
+
     def test_others_cannot_read_or_load(self):
         from django.contrib.auth.models import User
 
