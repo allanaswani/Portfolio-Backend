@@ -70,6 +70,9 @@ class SummaryView(APIView):
             "threshold_kes": lake.THRESHOLD_KES,
             "refresh": status,
             "refresh_error": lake.last_error(),
+            # The newest day the bank's records in the lake hold, as last
+            # asked - so a copy that stops moving says the lake stopped.
+            "lake_latest": lake.lake_latest(),
             "days": [{"day": d.day.isoformat(), "transactions": d.transactions,
                       "total_kes": _f(d.total_kes),
                       "loaded_at": d.loaded_at.isoformat()} for d in days],

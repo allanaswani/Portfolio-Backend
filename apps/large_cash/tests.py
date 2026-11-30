@@ -61,6 +61,35 @@ class LoadTests(TestCase):
         self.assertIn("GROUP BY 1, 2, 3, 4, 5", sql)         # one row per transaction
 
 
+class LakeReadTests(TestCase):
+    """Every lake read carries a time limit, and the lake's newest day is kept
+    for the page (on 30 Nov 2026 the lake had nothing after 20 Nov)."""
+
+    def test_reads_are_time_limited_and_the_newest_day_is_kept(self):
+        executed = []
+
+        class Cur:
+            def execute(self, sql):
+                executed.append(sql)
+
+            def fetchall(self):
+                return []
+
+            def fetchone(self):
+                return (NOV20,)
+
+        class Conn:
+            def cursor(self):
+                return Cur()
+
+        with mock.patch.object(lake, "_connect", return_value=Conn()), \
+                mock.patch.object(lake, "fetch", return_value=[]):
+            lake.refresh(start=NOV20, end=NOV20)
+        self.assertIn("query_max_run_time", executed[0])
+        self.assertIn("max(transaction_date)", executed[1])
+        self.assertEqual(lake.lake_latest().get("day"), "2026-11-20")
+
+
 class ViewTests(TestCase):
 
     def setUp(self):

@@ -89,15 +89,27 @@ WHERE transaction_date >= current_date - INTERVAL '45' DAY
 """
 
 
+#: A read that outruns this is stopped by Trino and reported on the page,
+#: instead of hanging behind it with nothing said.
+MAX_RUN_TIME = "10m"
+
+
 def _connect():
     from apps.staff_management.cost_ingest import _connect as connect
 
     return connect()
 
 
+def _cursor():
+    cur = _connect().cursor()
+    cur.execute(f"SET SESSION query_max_run_time = '{MAX_RUN_TIME}'")
+    cur.fetchall()
+    return cur
+
+
 def lake_latest_day():
     """The newest transaction date the lake holds → date or None."""
-    cur = _connect().cursor()
+    cur = _cursor()
     cur.execute(LATEST_SQL)
     row = cur.fetchone()
     value = row[0] if row else None
@@ -117,7 +129,7 @@ def _text(value, limit):
 def fetch(start, end):
     """Every large cash transaction from ``start`` to ``end`` (dates) → list
     of dicts, as the model stores them."""
-    cur = _connect().cursor()
+    cur = _cursor()
     cur.execute(SQL.format(start=start.isoformat(), end=end.isoformat()))
     cols = [c[0] for c in cur.description]
     out = []
@@ -192,6 +204,7 @@ def days_to_read(latest, today=None):
 def refresh(loaded_by="refresh", start=None, end=None):
     """Read the days due (or ``start``..``end``) → a report dict."""
     latest = lake_latest_day()
+    remember_lake_latest(latest)
     if start is None or end is None:
         span = days_to_read(latest)
         if span is None:
@@ -207,6 +220,29 @@ def refresh(loaded_by="refresh", start=None, end=None):
 _LOCK_KEY = "large_cash:refreshing"
 _DONE_KEY = "large_cash:refreshed"
 _ERROR_KEY = "large_cash:error"
+_LAKE_KEY = "large_cash:lake_latest"
+
+
+def remember_lake_latest(latest):
+    """Keep the lake's newest day and when it was asked, for the page."""
+    from django.core.cache import cache
+    from django.utils import timezone
+
+    try:
+        cache.set(_LAKE_KEY, {"day": latest.isoformat() if latest else None,
+                              "checked_at": timezone.now().isoformat()}, 7 * 86400)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def lake_latest():
+    """{"day", "checked_at"} the last read saw, or {}."""
+    from django.core.cache import cache
+
+    try:
+        return cache.get(_LAKE_KEY) or {}
+    except Exception:  # noqa: BLE001
+        return {}
 
 
 def last_error():

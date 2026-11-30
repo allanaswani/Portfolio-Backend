@@ -34,7 +34,7 @@ from apps.hf_rights_issue.models import RightsIssueApplication
 from apps.exco_innitiatives.models import ExcoInitiative
 from apps.client_briefs.models import ClientBrief
 from apps.staff_management.models import (
-    EmployeeMonthlyPerformance, InsurancePolicy, TradeFinanceData,
+    InsurancePolicy, TradeFinanceData,
 )
 from apps.gceo_dashboard.models import (
     CeoDepositMovement, CeoLoanMovementMonthlyBySegment,
@@ -307,24 +307,44 @@ def _exco_initiatives(status=None, limit=MAX_ROWS):
     }
 
 
-def _staff_performance(department=None, limit=MAX_ROWS):
-    latest = (EmployeeMonthlyPerformance.objects.order_by("-month")
-              .values_list("month", flat=True).first())
-    if not latest:
-        return {"message": "No staff performance data available yet."}
-    qs = EmployeeMonthlyPerformance.objects.filter(month=latest)
+def _staff_performance(department=None, limit=MAX_ROWS, today=None):
+    """Scores off the scorecards people are actually given - the same groups as
+    Scorecards -> Summaries (the desk's score for months it scored, else the
+    archived card's) - for the last closed month. Not the old KPI engine's
+    monthly table, which no card is built from."""
+    import datetime
+
+    from apps.staff_management.scorecard_summaries import group_summaries
+
+    today = today or datetime.date.today()
+    year, month = (today.year, today.month - 1) if today.month > 1 else (today.year - 1, 12)
+    groups = group_summaries(year, month)
     if department:
-        qs = qs.filter(department__icontains=department)
+        needle = str(department).strip().lower()
+        groups = [g for g in groups if needle in g["group"].lower()]
+    people = []
+    for g in groups:
+        head = [str(h or "").strip().lower() for h in g.get("headers") or []]
+        name_at = head.index("name") if "name" in head else None
+        for r in g["rows"]:
+            score = r["scores"][-1] if r["scores"] else None
+            if score is None:
+                continue
+            ident = r.get("identity") or []
+            people.append({
+                "staff_name": ident[name_at] if name_at is not None and name_at < len(ident) else "",
+                "sales_code": r["code"], "scorecard": g["group"],
+                # Cards hold the score as a fraction (0.8 = 80%), desk and archive alike.
+                "score_pct": round(float(score) * 100, 1),
+                "change_on_last_month": r.get("change"), "rank_in_group": r.get("rank")})
+    if not people:
+        return {"message": f"No scorecard scores for {datetime.date(year, month, 1):%B %Y} yet."}
+    people.sort(key=lambda p: -p["score_pct"])
     return {
-        "month": str(latest),
-        "headcount": qs.count(),
-        "top_performers": [{
-            "staff_name": e.staff_name, "sales_code": e.sales_code,
-            "department": e.department, "total_score": round(e.total_score, 2),
-            "grade": e.grade,
-            "deposit_actual": str(e.deposit_actual), "loan_actual": str(e.loan_actual),
-            "revenue_actual": str(e.revenue_actual),
-        } for e in qs.order_by("-total_score")[:_clamp(limit)]],
+        "month": f"{year:04d}-{month:02d}",
+        "source": "the scorecards issued (Scorecards -> Summaries)",
+        "people_scored": len(people),
+        "top_performers": people[:_clamp(limit)],
     }
 
 
@@ -694,9 +714,11 @@ TOOL_DEFINITIONS = [
     },
     {
         "name": "get_staff_performance",
-        "description": "Get staff monthly performance scorecards for the latest month: "
-                       "headcount and top performers by total score, with deposit/loan/"
-                       "revenue actuals and grade. Optionally filter by department.",
+        "description": "Get staff scorecard scores for the last closed month, from the "
+                       "scorecards actually issued (Scorecards -> Summaries): people scored "
+                       "and top performers by score (%), with their scorecard group, change "
+                       "on last month and rank in the group. Optionally filter by scorecard "
+                       "group or department (partial match, e.g. 'Sales', 'Back Office').",
         "input_schema": {
             "type": "object",
             "properties": {
