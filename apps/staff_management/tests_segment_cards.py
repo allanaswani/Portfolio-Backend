@@ -62,3 +62,90 @@ class ErrorsShareTests(SimpleTestCase):
     def test_no_login_is_no_figure(self):
         self.assertIsNone(sc.returned_share("", 2026, 11))
         self.assertEqual(sc.ERRORS_SHEETS, {"CSO_UB_SCORECARD"})
+
+
+def _weekly_book(path, ultimate_sep=3.6023):
+    """A workbook laid out as digital_mondays_optimized.write_target_sheet
+    writes it: a title row, then the frame's header and rows."""
+    import openpyxl
+
+    wb = openpyxl.Workbook()
+    wb.remove(wb.active)
+    for sheet, factor in (("Segment_1_Month_Trx_Active", 1), ("Segment_1_Month_Digital_Active", 0.5)):
+        ws = wb.create_sheet(sheet)
+        ws.append(["One Month Active"])
+        ws.append(["Segment", "2025 Closing", "Growth", "2026 Closing",
+                   "Sep_Target_Growth", "Sep_Target", "Sep_Active_Actual",
+                   "Sep_Actual_Growth", "Sep_Score", "Oct_Score"])
+        ws.append(["ULTIMATE", 2683, 573, 3256, 430, 3113, 4232, 1549,
+                   ultimate_sep * factor, 1.25 * factor])
+        ws.append(["DIASPORA", 3028, 79, 3107, 59, 3087, 5309, 2281, 38.661, None])
+    wb.save(path)
+
+
+class WeeklyWorkbookTests(SimpleTestCase):
+
+    def test_scores_are_read_by_segment_and_month(self):
+        import os
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "w.xlsx")
+            _weekly_book(path)
+            got = sc.read_weekly(path)
+        self.assertAlmostEqual(got["active"]["ULTIMATE"][9], 3.6023)
+        self.assertAlmostEqual(got["active"]["ULTIMATE"][10], 1.25)
+        self.assertAlmostEqual(got["digital"]["ULTIMATE"][9], 3.6023 / 2)
+        self.assertEqual(got["active"]["DIASPORA"], {9: 38.661})
+
+    def test_file_dates(self):
+        self.assertEqual(sc._file_date(sc.WEEKLY_PREFIX + "29-Nov-26.xlsx"), D(2026, 11, 29))
+        self.assertIsNone(sc._file_date(sc.WEEKLY_PREFIX + "latest.xlsx"))
+
+
+class WeeklyPickupTests(__import__("django.test", fromlist=["TestCase"]).TestCase):
+
+    def setUp(self):
+        from django.core.cache import cache
+
+        cache.delete("segment_cards:weekly")
+
+    def test_the_newest_file_is_read_and_kept_for_the_other_host(self):
+        import os
+        import tempfile
+
+        from django.core.cache import cache
+        from django.test import override_settings
+
+        from .models import BoWorkbookFile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            _weekly_book(os.path.join(tmp, sc.WEEKLY_PREFIX + "22-Nov-26.xlsx"), 1.0)
+            _weekly_book(os.path.join(tmp, sc.WEEKLY_PREFIX + "29-Nov-26.xlsx"), 2.0)
+            with override_settings(ETL_ATTACHMENTS_DIR=tmp):
+                value, when, name = sc.weekly_score("Ultimate", "active", 2026, 9)
+        self.assertEqual((value, when), (2.0, D(2026, 11, 29)))
+        self.assertTrue(name.endswith("29-Nov-26.xlsx"))
+        # The other host sees no folder: it reads the stored copy.
+        cache.delete("segment_cards:weekly")
+        with override_settings(ETL_ATTACHMENTS_DIR="/no/such/folder"):
+            self.assertEqual(sc.weekly_score("ULTIMATE", "digital", 2026, 10)[0], 0.625)
+            self.assertIsNone(sc.weekly_score("ULTIMATE", "active", 2027, 1))
+        self.assertTrue(BoWorkbookFile.objects.filter(kind=sc.WEEKLY_KIND).exists())
+
+
+class SegmentRmsTests(SimpleTestCase):
+
+    def test_the_templates_segment_rms_without_leavers(self):
+        from unittest import mock
+
+        from . import workbook_cards as wc
+
+        casa = [["PF", "Code", "Name", "Role", "Branch", "Zone"],
+                [1, "SJC3568", "Strousey", "Ultimate RM", "Left", "C"],
+                [2, "HM3729", "Hilda", "Ultimate RM", "Rehani", "C"],
+                [3, "jaa3890 ", "Jacinta", "ULTIMATE RM", "Hurlingham", "B"],
+                [4, "DN3998", "Doris", "DIASPORA RM", "Diaspora", "D"]]
+        with mock.patch.object(wc, "saved", return_value={"CASA": casa}):
+            self.assertEqual(wc.segment_rms("ULTIMATE", 2026), ["HM3729", "JAA3890"])
+            self.assertEqual(wc.segment_rms("DIASPORA", 2026), ["DN3998"])

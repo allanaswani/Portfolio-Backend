@@ -406,6 +406,10 @@ FRONTEND_LAN_URL = env("FRONTEND_LAN_URL", default="http://128.2.1.25:5400")
 # python3.6. In the container, bind-mount the host's
 # /data/apps/datascience/etl_requests onto this path (see docs/DEPLOY.md).
 ETL_REQUEST_DIR = env("ETL_REQUEST_DIR", default=str(BASE_DIR / "etl_requests"))
+# The ETL reports' Excel outputs (the host's /data/apps/datascience/etls/
+# attachments, mounted read-only). The scorecards read the weekly Digital
+# Mondays workbook from here (staff_management.segment_cards).
+ETL_ATTACHMENTS_DIR = env("ETL_ATTACHMENTS_DIR", default=str(BASE_DIR / "etl_attachments"))
 
 # The ONLY scripts a button may queue. The host watcher runs whatever .py it is
 # named, as root, so without this list any signed-in user could run any ETL in

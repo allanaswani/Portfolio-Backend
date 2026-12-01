@@ -462,10 +462,16 @@ Backend — from the backend repo directory:
 git pull
 docker build -t hf-backend:latest .
 docker stop hf-backend && docker rm hf-backend
-docker run -d --name hf-backend --restart unless-stopped --network=host --env-file /etc/hf/prod.env -v /data/apps/datascience/etl_requests:/app/etl_requests -v /data/apps/datascience/scorecard_archive:/app/scorecard_archive -v /mnt/scorecard_share:/app/scorecard_share hf-backend:latest
+docker run -d --name hf-backend --restart unless-stopped --network=host --env-file /etc/hf/prod.env -v /data/apps/datascience/etl_requests:/app/etl_requests -v /data/apps/datascience/scorecard_archive:/app/scorecard_archive -v /mnt/scorecard_share:/app/scorecard_share -v /data/apps/datascience/etls/attachments:/app/etl_attachments:ro hf-backend:latest
 ```
 
 No explicit gunicorn arguments here — the image's own `CMD` runs.
+
+The `etl_attachments` mount (1 Dec 2026, read-only) is the ETL reports' Excel
+output. The Ultimate CSO's and Diaspora CSM's Active Clients and Digital
+Activation are read from the newest weekly Digital Mondays workbook there
+(`apps/staff_management/segment_cards.py`), and a copy is kept in the
+database so the NEW host, which has no ETL folder, shows the same figure.
 
 The `scorecard_archive` mount (13 Nov 2026) is where every month's scorecards
 are kept as files - the evidence copy that survives a database outage (see

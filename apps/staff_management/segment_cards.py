@@ -150,3 +150,136 @@ def returned_share(login, year, month, timeout_ms=15_000):
     value = (int(returned or 0) / int(actions)) if actions else None
     cache.set(key, [value], 3600)
     return value
+
+
+
+# ── The weekly Digital Mondays workbook ──────────────────────────────────────
+# digital_mondays_optimized.py writes "Branch Customers Transactions Activity -
+# DD-Mon-YY.xlsx" to the ETL attachments every week. Its Segment_1_Month_Trx_
+# Active / Segment_1_Month_Digital_Active sheets are where the desk copies the
+# Ultimate CSO's and Diaspora CSM's Active Clients and Digital Activation from:
+# a row per segment, a "<Mon>_Score" column per month ((active - December
+# base) / round(growth * m / 12)). A recount of transaction_diary today does
+# not give the desk's figures (each week's file is the data as it stood), so
+# the card reads the file itself. The newest file is copied into the database
+# (BoWorkbookFile WEEKLY_KIND) by whichever host can see the folder, so both
+# app hosts show the same figure.
+
+WEEKLY_PREFIX = "Branch Customers Transactions Activity - "
+WEEKLY_KIND = "dm_segment_scores"
+WEEKLY_SHEETS = {"active": "Segment_1_Month_Trx_Active",
+                 "digital": "Segment_1_Month_Digital_Active"}
+_MONTHS = ("jan", "feb", "mar", "apr", "may", "jun",
+           "jul", "aug", "sep", "oct", "nov", "dec")
+
+
+def _file_date(name):
+    stem = name[len(WEEKLY_PREFIX):].rsplit(".", 1)[0].strip()
+    try:
+        return datetime.datetime.strptime(stem, "%d-%b-%y").date()
+    except ValueError:
+        return None
+
+
+def read_weekly(path):
+    """One weekly workbook -> {"active"|"digital": {SEGMENT: {month: score}}}."""
+    import openpyxl
+
+    wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
+    out = {}
+    try:
+        for kind, sheet in WEEKLY_SHEETS.items():
+            if sheet not in wb.sheetnames:
+                continue
+            rows = list(wb[sheet].iter_rows(values_only=True))
+            header = next((i for i, r in enumerate(rows)
+                           if any(str(c or "").strip() == "Segment" for c in r)), None)
+            if header is None:
+                continue
+            names = [str(c or "").strip() for c in rows[header]]
+            seg_col = names.index("Segment")
+            score_cols = {m + 1: names.index(f"{_MONTHS[m].capitalize()}_Score")
+                          for m in range(12)
+                          if f"{_MONTHS[m].capitalize()}_Score" in names}
+            table = {}
+            for r in rows[header + 1:]:
+                seg = str(r[seg_col] or "").strip().upper() if len(r) > seg_col else ""
+                if not seg:
+                    continue
+                table[seg] = {m: float(r[c]) for m, c in score_cols.items()
+                              if len(r) > c and isinstance(r[c], (int, float))}
+            out[kind] = table
+    finally:
+        wb.close()
+    return out
+
+
+def _newest_file():
+    import os
+
+    from django.conf import settings
+
+    folder = getattr(settings, "ETL_ATTACHMENTS_DIR", "")
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return None
+    dated = [(d, n) for n in names if n.startswith(WEEKLY_PREFIX)
+             and n.lower().endswith(".xlsx") and (d := _file_date(n))]
+    if not dated:
+        return None
+    when, name = max(dated)
+    return when, os.path.join(folder, name), name
+
+
+def weekly_scores():
+    """{"as_of": "YYYY-MM-DD", "file": name, "active": {...}, "digital": {...}}
+    from the newest weekly workbook, or None. Read from the folder when this
+    host sees one newer than the stored copy, else the stored copy."""
+    from django.core.cache import cache
+
+    from .models import BoWorkbookFile
+
+    kept = cache.get("segment_cards:weekly")
+    if kept is not None:
+        return kept or None
+    stored = BoWorkbookFile.objects.filter(kind=WEEKLY_KIND).first()
+    found = stored.payload if stored is not None else None
+    newest = _newest_file()
+    if newest is not None and (not found or found.get("as_of", "") < newest[0].isoformat()):
+        try:
+            tables = read_weekly(newest[1])
+        except Exception:  # noqa: BLE001 - a file being written: keep the copy
+            tables = None
+        if tables:
+            found = {"as_of": newest[0].isoformat(), "file": newest[2], **{
+                k: {seg: {str(m): v for m, v in months.items()}
+                    for seg, months in table.items()}
+                for k, table in tables.items()}}
+            BoWorkbookFile.objects.update_or_create(
+                kind=WEEKLY_KIND, defaults={"file_name": newest[2], "payload": found,
+                                            "loaded_by": "weekly file"})
+    cache.set("segment_cards:weekly", found or {}, 1800)
+    return found
+
+
+def weekly_score(segment, kind, year, month):
+    """(score, as_of date, file) for one segment's line in one month, or None.
+    A file of another year has no figure for this one."""
+    found = weekly_scores()
+    if not found:
+        return None
+    as_of = datetime.date.fromisoformat(found["as_of"])
+    # The report's year is that of the last month in its extract
+    # (resolve_report_period) - the year of the day the file is named for.
+    if as_of.year != year:
+        return None
+    value = ((found.get(kind) or {}).get(str(segment or "").strip().upper()) or {}).get(str(month))
+    if value is None:
+        return None
+    return value, as_of, found.get("file", "")
+
+
+#: Cards whose Active / Digital lines are the segment's row of the weekly file,
+#: and whose CASA is the segment's RMs' average.
+SEGMENT_SHEETS = {"CSO_UB_SCORECARD": "ULTIMATE", "CSM_DB_SCORECARD": "DIASPORA"}

@@ -3898,6 +3898,20 @@ BO_CASA_NOT_OWN = {"RBO_SCORECARD", "TL_RBO_SCORECARD", "CSO_UB_SCORECARD",
                    "CSM_DB_SCORECARD"}
 
 
+def segment_rms(segment, year):
+    """Sales codes of a segment's RMs as the sales actuals template's CASA
+    sheet lists them: role naming the segment ("Ultimate RM", "DIASPORA ARM"),
+    branch not "Left". [] when no template is loaded."""
+    actuals = saved(SPECS[SALES].files[1], year) or {}
+    name = _sheet_named(actuals, "CASA")
+    codes = []
+    for r in (actuals.get(name) or [])[1:] if name else []:
+        if len(r) > 4 and segment.upper() in str(r[3] or "").upper() \
+                and str(r[4] or "").strip().upper() != "LEFT" and str(r[1] or "").strip():
+            codes.append(str(r[1]).strip().upper())
+    return sorted(set(codes))
+
+
 def _get_template(actuals, sheet, code, month, block=0, person=None):
     """One person's figure for one month on the template, or None."""
     from .bb_live_feeds import BLOCK_WIDTH
@@ -4630,6 +4644,50 @@ def live_card(sales_code, engine_card, as_at):
                         "your weighted-sales customers registered on the "
                         "mobile app, each counted once (registration data)")
                     continue
+        if (spec.book == BACK_OFFICE and _key(wl["feed"]) in (
+                "activecustomers", "digitalactivation", "casa")):
+            # The Ultimate CSO's and Diaspora CSM's segment lines
+            # (segment_cards): Active / Digital = the segment's row of the
+            # weekly Digital Mondays workbook, the desk's own source; CASA =
+            # funded accounts per RM of the segment, over the RMs the sales
+            # actuals template lists (leavers out) - not yet matched to the
+            # desk's averaging, so it cannot score below the desk's figure.
+            from . import segment_cards as sc
+
+            segment = sc.SEGMENT_SHEETS.get(holder.sheet)
+            if segment:
+                row = _template_row(template_live, wl["feed"], code, 0, person)
+                value, how, proven = None, "", True
+                if _key(wl["feed"]) == "casa":
+                    from . import bo_branch_measures as bm
+
+                    rms = segment_rms(segment, as_at.year)
+                    opened = bm.funded_accounts(as_at.year, month) if rms else None
+                    if opened is not None:
+                        value = sum(opened.get(c, 0) for c in rms) / len(rms)
+                        how = (f"funded accounts per {segment.title()} RM, year to "
+                               f"date, over the {len(rms)} RMs on the sales actuals "
+                               f"template (daily sales report)")
+                        proven = False
+                else:
+                    kind = "active" if _key(wl["feed"]) == "activecustomers" else "digital"
+                    place = str(row[4] or "").strip() if row and len(row) > 4 else segment
+                    got = sc.weekly_score(place or segment, kind, as_at.year, month)
+                    if got is not None:
+                        value, when, name = got
+                        how = (f"{(place or segment).title()} segment score on the "
+                               f"Digital Mondays report of {when:%d %b %Y}")
+                if value is not None:
+                    prior[wl["row"]] = (wl["feed"], 0, _get_template(
+                        template_live, wl["feed"], code, month, 0, person))
+                    if _put_template(template_live, wl["feed"], code, month,
+                                     float(value), 0, person):
+                        live_rows.add(wl["row"])
+                        written[wl["row"]] = float(value)
+                        measured[wl["row"]] = how
+                        if not proven:
+                            beside[wl["row"]] = True
+                        continue
         if spec.book == BACK_OFFICE and (
                 _key(wl["feed"]) == "reactivation"
                 or (_key(wl["feed"]) == "casa"
