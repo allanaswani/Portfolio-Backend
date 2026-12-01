@@ -308,15 +308,16 @@ class Command(BaseCommand):
             {join}
             WHERE {where} AND d.action_date >= %s AND d.action_date < %s
             GROUP BY 1"""
-        private = ("JOIN customers c ON c.cust_id = NULLIF(regexp_replace("
-                   "d.customer_id::text, '\\D', '', 'g'), '')::bigint")
+        # A semi-join on text: a regexp per dump row timed out (1 Dec 2026).
+        priv = ("d.customer_id IN (SELECT cust_id::text FROM customers "
+                "WHERE trim(segment) IN %s)")
         cols = {}
         for label, join, where, params in (
                 ("UB RMs", "", "upper(trim(d.seller_code)) = ANY(%s)", [codes]),
-                ("PRIVATE", private, "trim(c.segment) = 'PRIVATE'", []),
-                ("PRIV+ULT", private, "trim(c.segment) IN ('PRIVATE','ULTIMATE')", []),
-                ("RMs&PRIV", private, "upper(trim(d.seller_code)) = ANY(%s) "
-                                      "AND trim(c.segment) = 'PRIVATE'", [codes])):
+                ("PRIVATE", "", priv % "('PRIVATE')", []),
+                ("PRIV+ULT", "", priv % "('PRIVATE','ULTIMATE')", []),
+                ("RMs&PRIV", "", "upper(trim(d.seller_code)) = ANY(%s) AND "
+                                 + priv % "('PRIVATE')", [codes])):
             rows = self._query(base.format(join=join, where=where), params + [start, end])
             cols[label] = {m: float(a) if a is not None else None for m, a, _, _ in rows or []}
             cols[label + " max"] = {m: float(b) if b is not None else None
