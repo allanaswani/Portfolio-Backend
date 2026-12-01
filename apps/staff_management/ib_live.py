@@ -288,6 +288,8 @@ def live_ib_card(book, actuals, holder, as_at):
         if h is not None and _value(grid, h, run) is not None:
             grid[h][6 + month - 1] = _value(grid, h, run) + head_growth(moved)
 
+    from_readers = live_blocks(filled, holder, as_at, run, month)
+
     card = wc.compute(book, filled, holder, month)
     record = BoScorecard(book=wc.IB, sales_code=holder.sales_code, staff_pf=holder.pf,
                          staff_name=holder.name, sheet=holder.sheet,
@@ -299,16 +301,109 @@ def live_ib_card(book, actuals, holder, as_at):
     if ok:
         note = (f"Deposit growth is live: the desk's {when} figure plus the change in your "
                 f"accounts' balances since (daily_balance_movement.{col}), by your legacy "
-                f"tags - proven: {detail}. Every other line is the desk's {when} figure "
-                f"until the desk's next template.")
+                f"tags - proven: {detail}.")
     else:
-        note = (f"Every line is the desk's {when} figure until the desk's next template. "
-                f"Live deposit growth is off: checked on the desk's {when} figures, {detail}.")
+        note = (f"Live deposit growth is off: checked on the desk's {when} figures, "
+                f"{detail}.")
+    if from_readers:
+        note += (" Property, VIC, training and leave read the same live feeds as "
+                 "the RM cards, and never score below the desk's figure.")
+    note += (f" Revenue, deposit mix, interest expense, new accounts, retention, "
+             f"account plans and NPS are the desk's {when} figure until the desk's "
+             f"next template.")
     payload["coverage_note"] = " ".join(x for x in (payload.get("coverage_note"), note) if x)
     payload["live"] = True
     relabel(payload, [GROWTH_SHEET] if ok else [], when)
+    label_blocks(payload, from_readers, when)
     fill_zero_weight(payload, holder.sales_code, as_at)
     return payload
+
+
+# ── The lines the RM cards already read live ─────────────────────────────────
+# Property (HFDI + affordable housing returns), VIC (bancassurance_report.py's
+# Britam rules), training (HR's return) and leave (Aruti) are the same
+# measures on every book, keyed on the person, and live_scorecard reads them
+# for the RM cards. The IB template keeps each in a block of its sheet (a
+# label row, a header row, a row per person). Not yet checked against the IB
+# desk's own figures, so - the 11 Nov 2026 rule - a live figure can raise a
+# line above the desk's latest but never lower it.
+LIVE_BLOCKS = (
+    ("Group_Synergies", "Number of Property", "property_units",
+     lambda m: "number of propert" in m),
+    ("Group_Synergies", "Value of Property", "property_value",
+     lambda m: "value of propert" in m),
+    ("Group_Synergies", "VIC Premiums Life", "vic_life",
+     lambda m: m.startswith("vic")),
+    ("Group_Synergies", "VIC Premiums Non-Life", "vic_non_life",
+     lambda m: m.startswith(("non-life", "non life"))),
+    ("NPS_Trainings_Leave", "Training", "training_hours",
+     lambda m: "training" in m),
+    ("NPS_Trainings_Leave", "Leave", "leave_cleared",
+     lambda m: "leave" in m),
+)
+
+
+def person_block_rows(grid, code):
+    """{block label (lower): the person's row index} on a block sheet."""
+    out, block = {}, None
+    for i, row in enumerate(grid):
+        cells = [str(v or "").strip() for v in list(row)[:6]] + [""] * 6
+        if cells[0] and not cells[1] and not cells[2]:
+            block = cells[0].lower()
+            continue
+        if block and cells[1].upper() == code.upper():
+            out.setdefault(block, i)
+    return out
+
+
+def live_blocks(filled, holder, as_at, run, month):
+    """Write the live readers' figures into this month's column of each block
+    -> {sheet, block: (value written, live value, label, held at desk)}."""
+    from . import live_scorecard as ls
+
+    keys = {k for _s, _b, k, _m in LIVE_BLOCKS}
+    try:
+        found = ls.live_actuals(holder.sales_code, staff_name=holder.name or "",
+                                staff_pf=str(holder.pf or ""),
+                                branch=str(holder.branch or ""), wanted=keys,
+                                as_at=as_at)
+    except Exception:  # noqa: BLE001 - the desk's figures stand
+        return {}
+    out = {}
+    for sheet, block, key, _match in LIVE_BLOCKS:
+        fig = found.get(key) or {}
+        value = fig.get("value")
+        grid = filled.get(sheet)
+        if value is None or isinstance(value, bool) or not grid:
+            continue
+        r = person_block_rows(grid, holder.sales_code).get(block.lower())
+        if r is None:
+            continue
+        desk = _value(grid, r, run)
+        held = desk is not None and float(value) < desk
+        written = desk if held else float(value)
+        grid[r][6 + month - 1] = written
+        out[(sheet, block)] = (written, float(value), fig.get("as_at_label") or "", held)
+    return out
+
+
+def label_blocks(payload, from_readers, desk_month):
+    """Say on each line which figure it carries."""
+    for group in payload.get("perspectives") or []:
+        for ln in group.get("lines") or []:
+            m = str(ln.get("measure") or ln.get("kpi_name") or "").strip().lower()
+            for sheet, block, _key, match in LIVE_BLOCKS:
+                got = from_readers.get((sheet, block))
+                if got is None or ln.get("kpi_code") != sheet.lower() or not match(m):
+                    continue
+                written, live, label, held = got
+                if held:
+                    ln["as_at"] = (f"the desk's {desk_month} figure - the live "
+                                   f"reading ({label}) is {live:,.4g}, lower, and is "
+                                   f"not yet matched to the desk's")
+                else:
+                    ln["as_at"] = f"live: {label}"
+                break
 
 
 def fill_zero_weight(payload, sales_code, as_at, today=None):
