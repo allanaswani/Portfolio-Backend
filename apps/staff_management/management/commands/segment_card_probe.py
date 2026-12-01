@@ -324,3 +324,48 @@ class Command(BaseCommand):
                                     for m, _, b, _ in rows or []}
         self._table("CSO_UB Account_Opening_UB (mean non-zero step TAT / TAT_MAX)",
                     desk.get(("CSO_UB", "Account_Opening_UB")), cols)
+        self._tat_rm_average(desk, codes)
+
+    def _tat_rm_average(self, desk, codes):
+        """accounts_tat.py's seller_monthly_volume_value sheet: a row per
+        (SellerCode, banking_segment), a column per month of mean non-zero
+        TAT, 0 where none (fill_value=0) - then averaged over the Ultimate
+        RMs' rows four ways."""
+        rows = self._query("""
+            SELECT upper(trim(seller_code)), coalesce(banking_segment, ''),
+                   extract(month FROM action_date)::int,
+                   AVG(tat_days) FILTER (WHERE tat_days <> 0)
+            FROM account_tat_individuals_application_data_dump
+            WHERE upper(trim(seller_code)) = ANY(%s)
+              AND action_date >= %s AND action_date < %s
+            GROUP BY 1, 2, 3""", [codes, datetime.date(self.year - 1, 12, 1),
+                                  datetime.date(self.year + 1, 1, 1)])
+        cell, combos, sellers = {}, set(), {}
+        for code, seg, m, avg in rows or []:
+            combos.add((code, seg))
+            cell[(code, seg, m)] = float(avg or 0)
+        seller_rows = self._query("""
+            SELECT upper(trim(seller_code)), extract(month FROM action_date)::int,
+                   AVG(tat_days) FILTER (WHERE tat_days <> 0)
+            FROM account_tat_individuals_application_data_dump
+            WHERE upper(trim(seller_code)) = ANY(%s)
+              AND action_date >= %s AND action_date < %s
+            GROUP BY 1, 2""", [codes, datetime.date(self.year, 1, 1),
+                               datetime.date(self.year + 1, 1, 1)])
+        for code, m, avg in seller_rows or []:
+            sellers[(code, m)] = float(avg or 0)
+        cols = {"cells": {}, "rows+0": {}, "sellers": {}, "RMs+0": {}, "segPB": {}}
+        for m in self.months:
+            got = [cell[(c, s, m)] for c, s in combos if cell.get((c, s, m))]
+            cols["cells"][m] = sum(got) / len(got) if got else None
+            every = [cell.get((c, s, m), 0) for c, s in combos]
+            cols["rows+0"][m] = sum(every) / len(every) if every else None
+            per = [sellers[(c, m)] for c in codes if sellers.get((c, m))]
+            cols["sellers"][m] = sum(per) / len(per) if per else None
+            allr = [sellers.get((c, m), 0) for c in codes]
+            cols["RMs+0"][m] = sum(allr) / len(allr) if allr else None
+            pb = [cell[(c, s, m)] for c, s in combos
+                  if s == "PERSONAL BANKING" and cell.get((c, s, m))]
+            cols["segPB"][m] = sum(pb) / len(pb) if pb else None
+        self._table("CSO_UB Account_Opening_UB, average over the Ultimate RMs' own TAT",
+                    desk.get(("CSO_UB", "Account_Opening_UB")), cols)
