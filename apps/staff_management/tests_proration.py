@@ -196,3 +196,21 @@ class ProrationScreenTests(TestCase):
             r = self.client.post(self.URL, body, format="json")
             self.assertEqual(r.status_code, 400, body)
             self.assertIn(field, r.data)
+
+
+class TransferTests(SimpleTestCase):
+    """Jedicate Wanja moved to Komarock in April 2026: her targets count
+    from April, so January to March are out - not April as well, which is
+    what "joined" would take."""
+
+    def test_a_transfer_counts_from_its_month(self):
+        from . import workbook_cards as wc
+
+        moved = {"reason": "transfer", "from": "2026-04"}
+        self.assertEqual(wc.excluded_months(moved, 2026, 11), 3)
+        self.assertEqual(wc.excluded_months(moved, 2026, 2), 2)
+        self.assertEqual(wc.excluded_months(moved, 2026, 4), 3)
+        self.assertEqual(wc.excluded_months(moved, 2027, 3), 0)
+        self.assertEqual(wc.excluded_months({"reason": "joined", "from": "2026-04"},
+                                            2026, 11), 4)
+        self.assertEqual(wc.PRORATION_REASONS["transfer"][0], "prorate_new")

@@ -2956,7 +2956,13 @@ PRORATION_REASONS = {
     "acting": ("prorate_acting_other", True, "acting in another role"),
     "sick_leave": ("prorate_acting_other", True, "on sick leave"),
     "maternity_leave": ("prorate_acting_other", True, "on maternity leave"),
+    # A branch transfer: the months at the old branch are out of every line's
+    # target, and the target counts FROM the month of the move (Jedicate
+    # Wanja, moved to Komarock in April 2026: "it should pick from April").
+    "transfer": ("prorate_new", False, "moved branch"),
 }
+#: Reasons whose target counts from the start month itself, not the month after.
+FROM_START_MONTH = {"transfer"}
 
 
 def proration():
@@ -2990,10 +2996,13 @@ def excluded_months(entry, year, month):
             return 0
     else:
         # Counted from the month after the start: that month and everything
-        # before it in the year are out.
+        # before it in the year are out. A transfer counts from its month, so
+        # only the months before it are out.
         start, end = (0, 1), _ym(entry.get("from"))
         if end is None:
             return 0
+        if entry.get("reason") in FROM_START_MONTH:
+            return sum(1 for m in range(1, month + 1) if (year, m) < end)
     return sum(1 for m in range(1, month + 1) if start <= (year, m) <= end)
 
 
@@ -4807,6 +4816,13 @@ def _live_card(sales_code, engine_card, as_at):
                     live_rows.add(wl["row"])
                     written[wl["row"]] = float(value)
                     measured[wl["row"]] = how
+                    if _key(wl["feed"]) == "casa":
+                        # Counted under the person's own sales code only; an
+                        # account opened under another code or login is
+                        # missed (Thomas Mutiso read 0 against a target of
+                        # 44, 1 Dec 2026). Not matched to every teller, so it
+                        # cannot score below the desk's figure.
+                        beside[wl["row"]] = True
                     continue
         if (spec.book == BACK_OFFICE and _key(wl["feed"]) == "rboaccounterrors"):
             # The Ultimate CSO's Errors: returned actions over actions by the
