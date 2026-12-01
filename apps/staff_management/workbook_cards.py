@@ -2501,6 +2501,69 @@ def spec_of(book):
     return SPECS[book.get("book", BACK_OFFICE)]
 
 
+import threading as _threading  # noqa: E402
+
+#: The roster person whose template row may be added during one live_card.
+_ADD_ROW = _threading.local()
+
+#: Platform role -> back-office card sheet, for people on no List.
+ROSTER_SHEETS = {**{v: k for k, v in ROLE_CODES.items()},
+                 "bo_cash_centre_teller": "CASH_TELLER_SCORECARD"}
+
+
+def _roster_branch(branch, grid, spec):
+    """The roster's branch as the List spells it ("KOMAROCK BRANCH" ->
+    "Komarock"), else as given."""
+    want = re.sub(r"branch$", "", _key(branch))
+    col = spec.list_cols.get("branch")
+    for r in grid[1:]:
+        cand = str(r[col] or "").strip() if col is not None and len(r) > col else ""
+        if cand and re.sub(r"branch$", "", _key(cand)) == want:
+            return cand
+    return str(branch or "").strip()
+
+
+def roster_holder(code, engine_card, as_at):
+    """A back-office role on the branch DMC roster but on no List -> (holder,
+    book, actuals) for the role's card, or None. The holder carries
+    ``template_row``, the row the live readers' figures are written into."""
+    role_code = str(((engine_card or {}).get("staff") or {}).get("role_code") or "")
+    sheet = ROSTER_SHEETS.get(role_code)
+    if not sheet:
+        return None
+    spec = SPECS[BACK_OFFICE]
+    year = (as_at or datetime.date.today()).year
+    book, actuals = saved(spec.files[0], year), saved(spec.files[1], year)
+    if book is None or actuals is None or sheet not in book.get("cards", {}):
+        return None
+    found = roster_roles().get(str(code or "").strip().upper().replace(" ", ""))
+    if not found or not found[4]:
+        return None
+    name, _role, branch, pf, _active = found
+    grid = list(book["tables"].get("List", []))
+    role = {v: k for k, v in ROLE_SHEETS.items()}.get(sheet, "")
+    cols = spec.list_cols
+    row = [None] * (max(v for v in cols.values() if v is not None) + 1)
+    for field, value in (("pf", pf), ("code", str(code).strip().upper()), ("name", name),
+                         ("role", role), ("branch", _roster_branch(branch, grid, spec))):
+        if cols.get(field) is not None:
+            row[cols[field]] = value
+    # The card's own formulas find the person on the List first, so the row
+    # goes onto a copy of the List as well (the stored workbook is untouched).
+    import copy
+
+    book = copy.deepcopy(book)
+    book["tables"].setdefault("List", grid).append(row)
+    holder = Holder(spec, len(grid), row)
+    holder.sheet = sheet
+    holder.synthetic = True
+    pf_text = holder.pf
+    holder.template_row = [int(pf_text) if pf_text.isdigit() else pf_text,
+                           holder.sales_code, holder.name, role,
+                           str(holder.branch or ""), ""]
+    return holder, book, actuals
+
+
 def roster_roles():
     """sales code -> (name, role, branch, pf, active) off
     branch_employee_dmc_data, the active row first - the roster the platform's
@@ -3834,6 +3897,17 @@ def _put_template(actuals, sheet, code, month, value, block=0, person=None):
 
     o = block * BLOCK_WIDTH
     row = _template_row(actuals, sheet, code, block, person)
+    extra = getattr(_ADD_ROW, "row", None)
+    if row is None and extra and block == 0 and str(code or "").strip().upper() == extra[1]:
+        # A roster person (roster_holder) on no template sheet: their row is
+        # added to this copy when a live figure is written for them, so the
+        # card's formula finds it. Lines nothing live reads stay rowless and
+        # wait, rather than reading a blank as 0.
+        name = _sheet_named(actuals, sheet)
+        if name is None:
+            return False
+        row = list(extra)
+        actuals[name].append(row)
     if row is None:
         return False
     while len(row) < o + 6 + month:
@@ -4209,6 +4283,16 @@ def _loan_book_from_start(spec, card_lines, engine_for_row, code, prorate_of, as
 
 
 def live_card(sales_code, engine_card, as_at):
+    """See :func:`_live_card`. The thread-local that lets a roster person's
+    row be added to the template copy lives only for this call."""
+    _ADD_ROW.row = None
+    try:
+        return _live_card(sales_code, engine_card, as_at)
+    finally:
+        _ADD_ROW.row = None
+
+
+def _live_card(sales_code, engine_card, as_at):
     """The month still open, scored by the workbook's own formulas over the
     figures the warehouse gives today → a card, or None.
 
@@ -4235,8 +4319,8 @@ def live_card(sales_code, engine_card, as_at):
     for name in order if latest is None else order[:1]:
         spec = SPECS.get(name, SPECS[BACK_OFFICE])
         # The card's own year's workbook and template, never a later year's.
-        book = saved(spec.files[0], as_at.year)
-        actuals = saved(spec.files[1], as_at.year)
+        book = saved(spec.files[0], (as_at or datetime.date.today()).year)
+        actuals = saved(spec.files[1], (as_at or datetime.date.today()).year)
         if book is None or actuals is None:
             continue
         holder = next((h for h in holders(book)
@@ -4244,6 +4328,16 @@ def live_card(sales_code, engine_card, as_at):
         if holder is not None and holder.sheet in book["cards"]:
             break
         holder = None
+    if holder is None and latest is None:
+        # Not on any workbook's List and never sent a card: a back-office
+        # role on the roster still gets the role's workbook card, with the
+        # live readers (Thomas Mutiso, Komarock teller, 1 Dec 2026: the
+        # engine's card had 3 of 12 lines and 87.5% of the weight unsourced).
+        found = roster_holder(code, engine_card, as_at)
+        if found is not None:
+            holder, book, actuals = found
+            spec = SPECS[BACK_OFFICE]
+            _ADD_ROW.row = holder.template_row
     if holder is None or book is None or actuals is None:
         return None
 
@@ -5181,9 +5275,13 @@ def live_card(sales_code, engine_card, as_at):
     for wl in card["lines"]:
         if wl.get("waiting") or error_of(wl) != "#N/A":
             continue
-        wl["waiting"] = (f"{holder.name} has no row on the {wl.get('feed') or 'actuals'} "
-                         f"sheet of the actuals template (by name, sales code or PF), "
-                         f"so this line has no figure.")
+        wl["waiting"] = (
+            f"{holder.name} is not on the back-office workbook's List yet, and "
+            f"no live reading covers the {wl.get('feed') or 'actuals'} sheet, so "
+            f"this line has no figure." if getattr(holder, "synthetic", False) else
+            f"{holder.name} has no row on the {wl.get('feed') or 'actuals'} "
+            f"sheet of the actuals template (by name, sales code or PF), "
+            f"so this line has no figure.")
         wl["actual"] = wl["score"] = wl["weighted"] = None
         waiting += 1
     # Any other error - #DIV/0!, a target of 0 - makes the workbook's own

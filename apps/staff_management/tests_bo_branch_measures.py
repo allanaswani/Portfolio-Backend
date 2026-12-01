@@ -177,3 +177,47 @@ class DigitalOnboardingWeightedTests(TestCase):
             line = bo.live_card("BCK3783", None, NOV)["perspectives"][0]["lines"][0]
         self.assertEqual(line["ytd_actual"], 7)
         self.assertIn("registered on the mobile app", line["as_at"])
+
+
+class RosterTellerTests(TestCase):
+    """Thomas Mutiso (TM4477), a Komarock teller on the branch DMC roster
+    but on no List: he gets the teller's workbook card with the live
+    readers, not the engine's card with 87.5% of its weight unsourced."""
+
+    def _card(self, roster_active=True):
+        scorecards = book()
+        scorecards["cards"]["TELLER_SCORECARD"]["grid"][9][11] = "CASA"
+        bo.save_file("scorecards", scorecards)
+        bo.save_file("actuals", template({
+            "CASA": {"Bob Waigwa": [0, 1, 2, 2, 3, 4, 12, 20, 22]},
+            "Training_hours": {"Bob Waigwa": [0, 6, 11, 15, 18, 22, 22, 22, 40]},
+            "NPS": {"Bob Waigwa": [0.5] * 9}}))
+        engine = {"has_card": True, "live": True,
+                  "staff": {"sales_code": "TM4477", "role_code": "bo_teller"}}
+        roster = {"TM4477": ("Thomas Mutiso", "TELLER", "KOMAROCK BRANCH", 4477,
+                             roster_active)}
+        with patch.object(bo, "roster_roles", return_value=roster), \
+                patch.object(bm, "funded_accounts", return_value={"TM4477": 5}):
+            return bo.live_card("TM4477", engine, NOV)
+
+    def test_the_roster_teller_gets_the_teller_card_with_live_lines(self):
+        card = self._card()
+        self.assertIsNotNone(card)
+        lines = [ln for p in card["perspectives"] for ln in p["lines"]]
+        casa = lines[0]
+        self.assertEqual(casa["ytd_actual"], 5)
+        self.assertIn("take-on and staff accounts left out", casa["as_at"])
+        # Lines nothing live reads wait; they are not scored as 0.
+        for ln in lines[1:]:
+            self.assertIsNone(ln.get("score"), ln)
+            self.assertTrue(ln.get("pending"), ln)
+
+    def test_an_inactive_roster_row_gets_no_workbook_card(self):
+        self.assertIsNone(self._card(roster_active=False))
+
+    def test_the_rosters_branch_is_spelt_as_the_list_spells_it(self):
+        spec = bo.SPECS[bo.BACK_OFFICE]
+        grid = [["PF", "Code", "Name", "Role", "Branch"],
+                [1, "A1", "A", "Teller", "Komarock"]]
+        self.assertEqual(bo._roster_branch("KOMAROCK BRANCH", grid, spec), "Komarock")
+        self.assertEqual(bo._roster_branch("Nowhere", grid, spec), "Nowhere")
