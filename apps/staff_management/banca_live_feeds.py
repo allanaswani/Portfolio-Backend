@@ -19,7 +19,9 @@ Which template sheet each reader stands for, and the report's rule for it
                                account CTO >= 2,000, by account-open month
 * disbursements              - drawdowns counted, staff loans and SBP0001 out
 
-Policies: ``insurance_policies``, one row per R-number + start date, the
+Policies: ``insurance_policies`` with only exact repeats dropped (same R-number, start
+date, policy, product, premiums, paid, seller and code; a second premium on one
+policy counts - 17 life rows, 7.05M paid, were lost to one-row-per-R-number), the
 report year's rows; premium type from ``premium_types_mapping``; BRITAM
 HOLDINGS PLC premiums spread over the months left in the year, as the report
 does. A seller counts only if their code is on ``branch_employee_dmc_data``
@@ -97,8 +99,8 @@ def _policies(as_at):
     year = as_at.year
     frame = _frame("""
         WITH cte AS (
-            SELECT *, ROW_NUMBER() OVER (PARTITION BY CONCAT(r_number, starting_date)
-                                         ORDER BY r_number, starting_date DESC) AS rn
+            SELECT *, ROW_NUMBER() OVER (PARTITION BY r_number, starting_date, policy_no, product, premiums, paid, sales_person, code
+                                         ORDER BY id DESC) AS rn
             FROM insurance_policies)
         SELECT r_number, insured, product, starting_date, premiums AS total_premiums,
                paid AS paid_premiums, code

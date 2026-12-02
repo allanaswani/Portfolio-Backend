@@ -26,8 +26,8 @@ repo - not a reading of the tables of my own:
   of ``trade_finance_data`` this year, the branch read off
   ``originating_branch`` through that report's own branch table.
 * VIC life, VIC non-life and other bancassurance premiums -
-  ``bancassurance_report.py``: ``insurance_policies`` deduplicated on
-  r_number + starting_date, paid premiums by the policy's starting month,
+  ``bancassurance_report.py``: ``insurance_policies`` with exact repeats
+  dropped (R-number, start date, policy, product, amounts, seller, code), paid premiums by the policy's starting month,
   VIC only where Britam underwrites, the product's life/non-life from the
   report's own list (``bb_banca_products``), the branch through its
   ``mapping_for_branch``. The template keeps these side by side on one
@@ -478,8 +478,8 @@ def _banca_policies(year, month, timeout_ms, as_at=None):
     rows = _rows("""
         WITH cte AS (
             SELECT *, ROW_NUMBER() OVER (
-                PARTITION BY CONCAT(r_number, starting_date)
-                ORDER BY r_number, starting_date DESC) AS rn
+                PARTITION BY r_number, starting_date, policy_no, product, premiums, paid, sales_person, code
+                ORDER BY id DESC) AS rn
             FROM insurance_policies)
         SELECT branch, product, underwriter, insured, starting_date, paid,
                code

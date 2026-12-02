@@ -15,8 +15,8 @@ change gives the desk's own change for every person the desk scored, within
 TOLERANCE, is the one used. A sheet no rule reproduces keeps the desk's figure.
 
 Sources (group_synergies_report.py):
-* bancassurance_sale - insurance_policies, de-duplicated on r_number +
-  starting_date, its two code fixes (Mary Mungai -> MM4251, Lucy Ngima Maina's
+* bancassurance_sale - insurance_policies, exact repeats dropped (R-number,
+  start date, policy, product, amounts, seller, code), its two code fixes (Mary Mungai -> MM4251, Lucy Ngima Maina's
   policy -> AMM3550), paid premiums by starting month;
 * bank_accounts / accounts_deposits - daily_sales_accounts_with_cto opened
   this year by sale_code, "Funded" when bal > 0 or account_cto > 0;
@@ -97,8 +97,8 @@ def insurance_paid(year):
             "WHEN LOWER(c.insured) LIKE '%%lucy ngima maina%%' THEN 'AMM3550' ELSE c.code END")
     sql = f"""
         WITH cte AS (
-            SELECT *, ROW_NUMBER() OVER (PARTITION BY CONCAT(r_number, starting_date)
-                                         ORDER BY r_number, starting_date DESC) AS rn
+            SELECT *, ROW_NUMBER() OVER (PARTITION BY r_number, starting_date, policy_no, product, premiums, paid, sales_person, code
+                                         ORDER BY id DESC) AS rn
             FROM insurance_policies)
         SELECT UPPER(TRIM(({code}))), {_DATE.format(c='c.starting_date')},
                COALESCE(NULLIF(TRIM(c.paid::text), ''), '0')::numeric
