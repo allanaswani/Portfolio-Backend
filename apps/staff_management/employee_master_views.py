@@ -247,6 +247,7 @@ def read_sheets(upload):
     sheets = pd.read_excel(upload, sheet_name=None, engine=engine, dtype={"grade": "str"})
     out = {}
     for sheet, frame in sheets.items():
+        frame = _listing_from_titled(frame)
         if _is_listing(frame):
             out[SHEET_FULL_LIST] = listing_to_full_list(frame)
         else:
@@ -258,11 +259,38 @@ def _is_listing(frame):
     return LISTING_MARKS <= {" ".join(str(c).lower().split()) for c in frame.columns}
 
 
+def _listing_from_titled(frame):
+    """Aruti's export as HR saves it straight from the system: "Printed By :", "Date :" and two blank rows sit above
+    the real heading, so pandas takes "Printed By :" for the header and the sheet is not recognised (2 Dec 2026,
+    Employee_Listing_Report_-Nov 2026.xlsx, heading on row 5). Re-head the sheet on the "Employee Code" row when the
+    first 15 rows hold it; any other sheet comes back unchanged."""
+    if _is_listing(frame):
+        return frame
+    for i in range(min(15, len(frame))):
+        cells = [" ".join(str(v).lower().split()) for v in frame.iloc[i].tolist()]
+        if LISTING_MARKS <= set(cells):
+            body = frame.iloc[i + 1:].copy()
+            body.columns = [str(v).strip() for v in frame.iloc[i].tolist()]
+            return body.reset_index(drop=True)
+    return frame
+
+
+#: Headings that changed between Aruti exports, as the older names. "CostCenter" was "COST CENTER"; "Department
+#: Group" carries what the older export's "Branch" did (Retail Banking, Credit, Debt Management & Collections), so it
+#: is the roster's department when there is no "Branch" column.
+LISTING_ALIASES = {"costcenter": "cost center"}
+
+
 def listing_to_full_list(frame):
     """HR's Employee_Listing_Report as the loader's ``full_list``, its mapped columns only."""
+    heads = {" ".join(str(c).lower().split()) for c in frame.columns}
     renamed = {}
     for column in frame.columns:
-        target = LISTING_COLUMNS.get(" ".join(str(column).lower().split()))
+        key = " ".join(str(column).lower().split())
+        key = LISTING_ALIASES.get(key, key)
+        if key == "department group" and "branch" not in heads:
+            key = "branch"
+        target = LISTING_COLUMNS.get(key)
         if target:
             renamed[column] = target
     out = frame[list(renamed)].rename(columns=renamed)

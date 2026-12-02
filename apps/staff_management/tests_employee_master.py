@@ -503,6 +503,41 @@ class ListingTests(SimpleTestCase):
         self.assertEqual(row["job_title"], "Branch Manager")
         self.assertEqual(row["date_of_employment"].year, 2020)
 
+    def test_the_export_with_title_rows_and_the_newer_headings(self):
+        """Aruti's export as saved on 2 Dec 2026: 'Printed By' and 'Date' rows above the heading, 'CostCenter' for
+        'COST CENTER', and 'Department Group' standing in for the missing 'Branch'."""
+        import openpyxl
+
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = "Employee_Listing_Report"
+        ws.append(["Printed By :", "Whitney.Kajaira"])
+        ws.append(["Date :", "02-Dec-2026 8:33:37 AM"])
+        ws.append([""])
+        ws.append([""])
+        ws.append(["Employee Code", "Employee Name", "Department Group", "Department", "Section", "Job",
+                   "CostCenter", "Grade", "Employment Type", "Date Hired", "Birthdate", "Age", "Gender", "Email",
+                   "Bank", "Membership", "End Of Contract", "EOC/Leaving Reason"])
+        ws.append([1005, "Mary Wanjiru", "Debt Management & Collections", "Debt Management Unit", "HFCB",
+                   "Officer Recoveries", "20002", "O3", "Permanent", "01-Oct-2003", "02-Mar-1976", "50", "Female",
+                   "mary@hfcb.co.ke", "HFCB - 2000036288", "National ID - 12761383", "        ", ""])
+        buf = io.BytesIO()
+        wb.save(buf)
+        buf.seek(0)
+        buf.name = "Employee_Listing_Report_-Nov 2026.xlsx"
+        sheets = emv.read_sheets(buf)
+        self.assertEqual(list(sheets), ["full_list"])
+        row = emv.clean_staff_list(sheets["full_list"])[0]
+        self.assertEqual(row["staff_id"], 1005)
+        self.assertEqual(row["department"], "Debt Management & Collections")
+        self.assertEqual(row["unit"], "Debt Management Unit")
+        self.assertEqual(row["org_unit"], "20002")
+        self.assertEqual(row["grade"], "03")
+        self.assertEqual(row["job_title"], "Officer Recoveries")
+        self.assertEqual(row["date_of_employment"].year, 2003)
+        self.assertEqual(row["exit"], 0)
+        self.assertNotIn("Bank", sheets["full_list"].columns)
+
     def test_the_old_workbook_is_not_taken_for_a_listing(self):
         sheets = emv.read_sheets(workbook({"full_list": [person(1, "A B")]}))
         self.assertIn("staffid", [str(c).lower() for c in sheets["full_list"].columns])
