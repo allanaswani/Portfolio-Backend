@@ -97,10 +97,38 @@ def summarise(rows):
     return out
 
 
+def _download(rows, kind, name):
+    """The whole filtered list, as the table's Export button asks for it."""
+    heads = [c.replace("_", " ").title() for c in COLUMNS]
+    if kind == "csv":
+        out = io.StringIO()
+        out.write("﻿")                      # Excel reads it as UTF-8
+        w = csv.writer(out)
+        w.writerow(heads)
+        for r in rows:
+            w.writerow(["" if r.get(c) is None else r.get(c) for c in COLUMNS])
+        resp = HttpResponse(out.getvalue(), content_type="text/csv; charset=utf-8")
+    else:
+        from openpyxl import Workbook
+
+        book = Workbook()
+        sheet = book.active
+        sheet.title = "Contact check"
+        sheet.append(heads)
+        for r in rows:
+            sheet.append([r.get(c) for c in COLUMNS])
+        buf = io.BytesIO()
+        book.save(buf)
+        resp = HttpResponse(buf.getvalue(), content_type=(
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
+    resp["Content-Disposition"] = f'attachment; filename="{name}.{kind}"'
+    return resp
+
+
 @extend_schema(tags=["TL Portfolio — Feedback"])
 class TlContactCheckView(APIView):
     """GET ``?rm=<sales_code>&status=contacted|not_contacted&date_from=&date_to=
-    &search=&page=&page_size=`` (``export=csv`` downloads the whole filtered list)."""
+    &search=&page=&page_size=`` (``download=csv|xlsx`` downloads the whole filtered list)."""
 
     permission_classes = [IsAuthenticated]
 
@@ -137,15 +165,9 @@ class TlContactCheckView(APIView):
             rows = [r for r in rows if search in str(r["cust_id"])
                     or search in (r["customer_name"] or "").lower()]
 
-        if q.get("export") == "csv":
-            out = io.StringIO()
-            w = csv.DictWriter(out, fieldnames=COLUMNS, extrasaction="ignore")
-            w.writeheader()
-            w.writerows(rows)
-            resp = HttpResponse(out.getvalue(), content_type="text/csv")
-            resp["Content-Disposition"] = (
-                f'attachment; filename="contact_check_{rm or "all"}_{date_from}_{date_to}.csv"')
-            return resp
+        kind = (q.get("download") or q.get("export") or "").lower()
+        if kind in ("csv", "xlsx"):
+            return _download(rows, kind, f"contact_check_{rm or 'all'}_{date_from}_{date_to}")
 
         try:
             size = max(1, min(MAX_PAGE, int(q.get("page_size") or 50)))

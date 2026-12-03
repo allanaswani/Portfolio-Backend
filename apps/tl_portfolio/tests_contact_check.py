@@ -57,8 +57,10 @@ class ContactCheckTests(TestCase):
                      date_to="2026-12-31").data
         self.assertEqual([x["cust_id"] for x in r["results"]], [2])
         self.assertEqual((r["contacted"], r["not_contacted"]), (1, 1))
-        csv_ = self.get(rm="AAA", export="csv", date_from="2026-01-01", date_to="2026-12-31")
-        self.assertEqual(len(csv_.content.decode().strip().splitlines()), 3)
+        csv_ = self.get(rm="AAA", download="csv", date_from="2026-01-01", date_to="2026-12-31")
+        self.assertEqual(len(csv_.content.decode("utf-8-sig").strip().splitlines()), 3)
+        xlsx = self.get(rm="AAA", download="xlsx", date_from="2026-01-01", date_to="2026-12-31")
+        self.assertTrue(xlsx.content.startswith(b"PK"))
 
     def test_bad_range_is_refused(self):
         self.assertEqual(self.get(date_from="2026-05-01", date_to="2026-04-01").status_code, 400)
