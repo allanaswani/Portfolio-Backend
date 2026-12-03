@@ -159,3 +159,47 @@ class OverridesDownloadTests(Base):
                                        {"report_date": str(RUN), "export": "csv"})
         self.assertEqual(r.status_code, 200)
         self.assertTrue(r.content.decode().startswith("account_number"))
+
+
+class AccountsViewTests(Base):
+    def test_rows_show_the_approved_override_and_open_changes_beside_gold(self):
+        rows = [{"account_number": "1001", "name": "A Church", "new_classification": "Individuals",
+                 "segmentation": "", "product": "", "currency": "KES", "type": "CA",
+                 "demand": "Demand", "total": 10.0},
+                {"account_number": "1002", "name": "A Sacco", "new_classification": "Individuals",
+                 "segmentation": "", "product": "", "currency": "KES", "type": "CA",
+                 "demand": "Demand", "total": 5.0}]
+        b = self.single(self.maker, "1001", "Non-Profit Institutions").data["id"]
+        self.api(self.maker).post(f"/finance/annex/batches/{b}/", {"action": "submit"}, format="json")
+        self.api(self.checker).post(f"/finance/annex/batches/{b}/", {"action": "approve"}, format="json")
+        self.single(self.maker, "1002", "Deposit-Taking  SACCOs (Annex VII)")
+        with mock.patch("apps.finance.gold.accounts", return_value=(2, [dict(r) for r in rows])) as acc:
+            r = self.api(self.checker).get("/finance/annex/accounts/", {
+                "report_date": str(RUN), "classification": "Individuals", "search": "10", "page": 2})
+        self.assertEqual(r.status_code, 200)
+        acc.assert_called_once_with(RUN, "Individuals", "10", 2, 50)
+        got = {x["account_number"]: x for x in r.data["results"]}
+        self.assertEqual(got["1001"]["effective_classification"], "Non-Profit Institutions")
+        self.assertTrue(got["1001"]["overridden"])
+        self.assertEqual(got["1002"]["effective_classification"], "Individuals")
+        self.assertEqual(got["1002"]["open_change"]["status"], "DRAFT")
+
+    def test_summary_totals_and_strangers_are_refused(self):
+        data = [{"classification": "Individuals", "accounts": 2, "balance": 15.0},
+                {"classification": "Non-Profit Institutions", "accounts": 1, "balance": 3.0}]
+        with mock.patch("apps.finance.gold.summary", return_value=data):
+            r = self.api(self.maker).get("/finance/annex/summary/", {"report_date": str(RUN)})
+        self.assertEqual((r.data["accounts"], r.data["balance"]), (3, 18.0))
+        self.assertEqual(self.api(self.stranger).get(
+            "/finance/annex/accounts/", {"report_date": str(RUN)}).status_code, 403)
+
+    def test_download_streams_every_row(self):
+        row = {"account_number": "1001", "name": "A", "new_classification": "Individuals",
+               "segmentation": "", "product": "", "currency": "KES", "type": "CA",
+               "demand": "Demand", "total": 1.0}
+        with mock.patch("apps.finance.gold.all_accounts", return_value=iter([row, row])):
+            r = self.api(self.maker).get("/finance/annex/accounts/",
+                                         {"report_date": str(RUN), "download": "csv"})
+            body = b"".join(r.streaming_content)     # streamed: read inside the patch
+        lines = body.decode("utf-8-sig").strip().splitlines()
+        self.assertEqual(len(lines), 3)

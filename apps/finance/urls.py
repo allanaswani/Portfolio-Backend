@@ -9,4 +9,6 @@ urlpatterns = [
     path("annex/batches/<int:pk>/", views.AnnexBatchView.as_view()),
     path("annex/batches/<int:pk>/evidence/", views.AnnexEvidenceView.as_view()),
     path("annex/overrides/", views.AnnexOverridesView.as_view()),
+    path("annex/accounts/", views.AnnexAccountsView.as_view()),
+    path("annex/summary/", views.AnnexSummaryView.as_view()),
 ]

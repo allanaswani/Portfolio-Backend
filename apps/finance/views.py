@@ -15,7 +15,7 @@ from rest_framework.views import APIView
 from core.permissions import InGroup
 
 from . import gold, workflow
-from .models import AdjustmentBatch, Evidence
+from .models import Adjustment, AdjustmentBatch, Evidence
 
 MAKERS = ("finance",)
 CHECKERS = ("finance_checker",)
@@ -270,6 +270,95 @@ class AnnexOverridesView(APIView):
             resp["Content-Disposition"] = f'attachment; filename="annex_overrides_{period}.csv"'
             return resp
         return Response(rows)
+
+
+def _effective(rows, period):
+    """Add each row's approved override and any open change to the Gold row."""
+    accs = [str(r["account_number"]) for r in rows]
+    current = {a.account_number: a for a in Adjustment.objects.filter(
+        account_number__in=accs, reporting_period=period, status=Adjustment.CURRENT)}
+    pending = {a.account_number: a for a in Adjustment.objects.filter(
+        account_number__in=accs, reporting_period=period, status__in=workflow.OPEN)}
+    for r in rows:
+        acc = str(r["account_number"])
+        cur, open_ = current.get(acc), pending.get(acc)
+        r["effective_classification"] = cur.proposed_classification if cur else r["new_classification"]
+        r["overridden"] = cur is not None
+        r["open_change"] = ({"batch": open_.batch_id, "status": open_.status,
+                             "proposed_classification": open_.proposed_classification}
+                            if open_ else None)
+    return rows
+
+
+class AnnexAccountsView(APIView):
+    """The warehouse's classified accounts for a run, read only, with the
+    approved override and any open change shown beside Gold's answer.
+    ``?report_date=&classification=&search=&page=&page_size=``;
+    ``?download=csv`` writes the whole filtered list."""
+
+    permission_classes = [InGroup(*READERS)]
+
+    def get(self, request):
+        q = request.query_params
+        period = _date(q.get("report_date"))
+        if period is None:
+            return Response({"detail": "Give report_date."}, status=400)
+        cls, search = q.get("classification") or None, q.get("search") or None
+        try:
+            if (q.get("download") or "").lower() == "csv":
+                from django.http import StreamingHttpResponse
+
+                class Echo:
+                    def write(self, v):
+                        return v
+
+                w = csv.writer(Echo())
+
+                def stream():
+                    yield "\ufeff"
+                    yield w.writerow(gold.VIEW_COLUMNS)
+                    for r in gold.all_accounts(period, cls, search):
+                        yield w.writerow(["" if r[c] is None else r[c] for c in gold.VIEW_COLUMNS])
+
+                resp = StreamingHttpResponse(stream(), content_type="text/csv; charset=utf-8")
+                resp["Content-Disposition"] = f'attachment; filename="annex_accounts_{period}.csv"'
+                return resp
+            try:
+                size = max(1, min(500, int(q.get("page_size") or 50)))
+                page = max(1, int(q.get("page") or 1))
+            except ValueError:
+                size, page = 50, 1
+            count, rows = gold.accounts(period, cls, search, page, size)
+        except Exception as exc:  # noqa: BLE001 - the reason is the answer
+            return Response({"detail": f"The warehouse could not be read: {exc}"}, status=503)
+        return Response({"count": count, "results": _effective(rows, period)})
+
+
+class AnnexSummaryView(APIView):
+    """Accounts and balance per classification on a run, as Gold has them,
+    with how many approved overrides apply."""
+
+    permission_classes = [InGroup(*READERS)]
+
+    def get(self, request):
+        period = _date(request.query_params.get("report_date"))
+        if period is None:
+            return Response({"detail": "Give report_date."}, status=400)
+        from django.core.cache import cache
+
+        key = f"finance:annex:summary:{period}"
+        rows = cache.get(key)
+        if rows is None:
+            try:
+                rows = gold.summary(period)
+            except Exception as exc:  # noqa: BLE001
+                return Response({"detail": f"The warehouse could not be read: {exc}"}, status=503)
+            cache.set(key, rows, 600)
+        approved = workflow.approved_overrides(period)
+        return Response({"classifications": rows,
+                         "accounts": sum(r["accounts"] for r in rows),
+                         "balance": sum(r["balance"] for r in rows),
+                         "approved_overrides": approved.count()})
 
 
 class AnnexTemplateView(APIView):
