@@ -453,6 +453,10 @@ TRINO_USER = env("TRINO_USER", default="")
 TRINO_PASSWORD = env("TRINO_PASSWORD", default="")
 TRINO_CATALOG = env("TRINO_CATALOG", default="delta")
 TRINO_SCHEMA = env("TRINO_SCHEMA", default="gold_db")
+# TLS for the Trino gateway. Verification is ON by default. The LAN gateway
+# (10.21.18.65:8443) presents a self-signed certificate: point
+# TRINO_CA_BUNDLE at that certificate (PEM) so it is trusted and still checked.
+TRINO_CA_BUNDLE = env("TRINO_CA_BUNDLE", default="")
 
 # Anthropic (Claude) — powers the data-grounded AI agent (apps.agent)
 ANTHROPIC_API_KEY = env("ANTHROPIC_API_KEY", default="")

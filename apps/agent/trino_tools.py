@@ -82,6 +82,11 @@ def _connect():
     if password:
         kwargs["auth"] = BasicAuthentication(user, password)
         kwargs["http_scheme"] = "https"
+        # A self-signed gateway is trusted through its own certificate
+        # (TRINO_CA_BUNDLE); verification itself stays on.
+        bundle = _cfg("TRINO_CA_BUNDLE")
+        if bundle:
+            kwargs["verify"] = bundle
     return trino.dbapi.connect(**kwargs)
 
 
