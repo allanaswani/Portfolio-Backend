@@ -457,6 +457,11 @@ TRINO_SCHEMA = env("TRINO_SCHEMA", default="gold_db")
 # (10.21.18.65:8443) presents a self-signed certificate: point
 # TRINO_CA_BUNDLE at that certificate (PEM) so it is trusted and still checked.
 TRINO_CA_BUNDLE = env("TRINO_CA_BUNDLE", default="")
+# Certificate checking for the Trino gateway: ON unless the server's env file
+# sets TRINO_VERIFY_SSL=false. Set false on 3 Dec 2026 by the system owner's
+# decision, as Customer 360 runs, because the gateway's self-signed
+# certificate expired on 12 Aug 2026. Renew it and remove the line.
+TRINO_VERIFY_SSL = env.bool("TRINO_VERIFY_SSL", default=True)
 
 # Anthropic (Claude) — powers the data-grounded AI agent (apps.agent)
 ANTHROPIC_API_KEY = env("ANTHROPIC_API_KEY", default="")

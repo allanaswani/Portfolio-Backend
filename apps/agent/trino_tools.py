@@ -87,6 +87,9 @@ def _connect():
         bundle = _cfg("TRINO_CA_BUNDLE")
         if bundle:
             kwargs["verify"] = bundle
+        if not getattr(settings, "TRINO_VERIFY_SSL", True):
+            # Switched off on the server (TRINO_VERIFY_SSL=false).
+            kwargs["verify"] = False
     return trino.dbapi.connect(**kwargs)
 
 
