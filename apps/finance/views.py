@@ -247,7 +247,7 @@ class AnnexEvidenceView(APIView):
 
 class AnnexOverridesView(APIView):
     """The approved overrides for a run - what reporting applies over Gold.
-    ``?format=csv`` downloads them."""
+    ``?export=csv`` downloads them (``format`` is taken by DRF)."""
 
     permission_classes = [InGroup(*READERS)]
 
@@ -260,7 +260,7 @@ class AnnexOverridesView(APIView):
                  "classification": a.proposed_classification, "version": a.version,
                  "approved_at": a.approved_at, "batch": a.batch_id}
                 for a in workflow.approved_overrides(period)]
-        if request.query_params.get("format") == "csv":
+        if request.query_params.get("export") == "csv":
             out = io.StringIO()
             writer = csv.DictWriter(out, fieldnames=list(rows[0]) if rows else
                                     ["account_number", "classification"])

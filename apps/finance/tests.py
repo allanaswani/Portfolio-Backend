@@ -150,3 +150,12 @@ class WorkflowTests(Base):
         late = self.api(self.maker).post(f"/finance/annex/batches/{b}/evidence/", {
             "file": SimpleUploadedFile("x.pdf", b"x")}, format="multipart")
         self.assertEqual(late.status_code, 403)
+
+
+class OverridesDownloadTests(Base):
+    def test_the_csv_download_reaches_the_view(self):
+        # ?format= is DRF's own override and 404s before the view; export= is ours.
+        r = self.api(self.checker).get("/finance/annex/overrides/",
+                                       {"report_date": str(RUN), "export": "csv"})
+        self.assertEqual(r.status_code, 200)
+        self.assertTrue(r.content.decode().startswith("account_number"))

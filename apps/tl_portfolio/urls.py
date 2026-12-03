@@ -1,5 +1,6 @@
 from django.urls import path
 from . import views
+from .contact_check import TlContactCheckView
 
 urlpatterns = [
     # Customers
@@ -61,6 +62,7 @@ urlpatterns = [
     path("feedback_summ_by_lead/",              views.TlFeedbackByLeadView.as_view()),
     path("feedback_summ_contactability/",       views.TlContactabilityView.as_view()),
     path("feedback_summary/",                   views.TlFeedbackSummaryView.as_view()),
+    path("contact_check/",                      TlContactCheckView.as_view()),
 
     # Prospects
     path("prospects/",                          views.TlSegmentProspectsView.as_view()),
