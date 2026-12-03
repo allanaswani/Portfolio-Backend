@@ -10,6 +10,7 @@ from . import tl_views as tl
 from . import targets_views as tv
 from . import employee_master_views as emv
 from . import branch_performance_views as bp
+from . import commission_inputs as ci
 
 urlpatterns = [
     # ── DMC performance targets (feed the target-vs-actual KPI tiles) ─────────
@@ -25,6 +26,9 @@ urlpatterns = [
     path("scorecard-automation/", include("apps.staff_management.scorecard_automation.urls")),
     path("branch-performance/upload/", bp.BranchPerformanceUploadView.as_view()),
     path("branch-performance/", bp.BranchPerformanceView.as_view()),
+
+    # ── Commission input files: emailed workbooks the DSR commission run reads ─
+    path("commission-inputs/", ci.CommissionInputsView.as_view()),
 
     # ── DSR seller-code allocation (Administration module) ────────────────────
     path("dsr-role-team-leaders/",         dsr.DSRRoleTeamLeaderListView.as_view()),
