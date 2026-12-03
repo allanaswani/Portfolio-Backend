@@ -34,7 +34,7 @@ class ContactCheckTests(TestCase):
 
     def get(self, **params):
         with patch.object(views, "_get_profile", return_value=SimpleNamespace(segment="X")), \
-                patch.object(contact_check.lq, "segment_customers_allocated", return_value=BOOK):
+                patch.object(contact_check, "team_codes", return_value=["AAA", "BBB"]),                 patch.object(contact_check, "team_books", return_value=BOOK):
             return self.client.get("/tl_portfolio/contact_check/", params)
 
     def test_own_rm_in_period_counts_latest_first_with_latest_note(self):
@@ -64,3 +64,14 @@ class ContactCheckTests(TestCase):
 
     def test_bad_range_is_refused(self):
         self.assertEqual(self.get(date_from="2026-05-01", date_to="2026-04-01").status_code, 400)
+
+
+class TeamCodesTests(TestCase):
+    def test_profiles_of_the_segment_and_holders_of_its_customers_both_count(self):
+        from apps.portfolio.models import Profile
+        u = get_user_model().objects.create_user("rm1", password="x")
+        Profile.objects.filter(user=u).update(segment="X", sales_code=" fm4424 ") or             Profile.objects.get_or_create(user=u, defaults={"segment": "X", "sales_code": " fm4424 "})
+        with patch.object(contact_check.lq, "segment_customers_allocated",
+                          return_value=[cust(1, "3950"), cust(2, None)]):
+            got = contact_check.team_codes(None, "X")
+        self.assertEqual(got, ["3950", "FM4424"])

@@ -45,6 +45,45 @@ def _parse(value):
         return None
 
 
+# Each RM's WHOLE book - the customers allocated to them now (latest allocation
+# wins, as the RM's KPI tiles count it), whatever segment the customer itself
+# carries. Filtering the book by the customer's own segment dropped most of an
+# RM's customers: Faith Minoo (3950) logged contacts with 1,379 of her own
+# customers this year, all in her book, and the check showed only a handful.
+TEAM_BOOK_SQL = """
+    SELECT b.cust_id AS id, b.cust_id, COALESCE(b.customer_name, pn.latin_surname) AS customer_name,
+           b.sales_code, b.rm_name, pn.total_depost_balance, pn.total_loans
+    FROM (
+        SELECT DISTINCT ON (cust_id) cust_id, customer_name, sales_code, rm_name
+        FROM retail_allocated_portfolio
+        WHERE cust_id IS NOT NULL
+        ORDER BY cust_id, updated_at DESC NULLS LAST, ctid DESC
+    ) b
+    LEFT JOIN hf_customer pn ON pn.cust_id = b.cust_id
+    WHERE UPPER(TRIM(b.sales_code)) = ANY(%s)
+"""
+
+
+def team_codes(profile, segment):
+    """The TL's RMs: those whose profile carries the TL's segment (as the RM
+    Summary on the Feedback page counts them) plus any RM holding a customer of
+    the segment, so nobody drops off the list."""
+    from apps.portfolio.models import Profile
+
+    codes = {c for c in Profile.objects.filter(segment=segment)
+             .values_list("sales_code", flat=True) if c}
+    codes |= {c.sales_code for c in lq.segment_customers_allocated(segment) if c.sales_code}
+    return sorted({c.strip().upper() for c in codes if c.strip()})
+
+
+def team_books(codes):
+    from apps.portfolio.models import HfCustomer
+
+    if not codes:
+        return []
+    return list(HfCustomer.objects.raw(TEAM_BOOK_SQL, [list(codes)]))
+
+
 def build(book, feedback, date_from, date_to):
     """``book``: allocated customers (cust_id, customer_name, sales_code, rm_name,
     balances). ``feedback``: rows (cust_id, sales_code, date, category, lead,
@@ -143,7 +182,7 @@ class TlContactCheckView(APIView):
         if date_from > date_to:
             return Response({"detail": "The start date is after the end date."}, status=400)
 
-        book = list(lq.segment_customers_allocated(_segment(profile)))
+        book = team_books(team_codes(profile, _segment(profile)))
         codes = {(c.sales_code or "").strip() for c in book if c.sales_code}
         feedback = list(Feedback.objects.filter(
             sales_code__in=codes, date__gte=date_from, date__lte=date_to,
