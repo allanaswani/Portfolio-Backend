@@ -281,6 +281,34 @@ class BranchManagerPageTests(TestCase):
     def _branch_line(self, unit, boss, mail=""):
         return lines._line("RM1", "Some Person", "PB RM", "branch", unit, boss, mail)
 
+    def test_a_recorded_move_takes_the_line_to_the_new_branch_manager(self):
+        # Joseph Kinuthia (JKK3227): acting BOM Naivasha May-Aug 2026, a CSO at
+        # Embu on the roster; the List still had him under Nelly Kibet.
+        import datetime
+        from unittest import mock
+
+        from apps.staff_management import workbook_cards as wc
+
+        self._manager("NJK1452", "Nelly Kibet", "Naivasha Branch", "Nelly.Kibet@hfcb.co.ke")
+        self._manager("EMB0001", "Embu Manager", "Embu Branch", "Embu.Manager@hfcb.co.ke")
+        line = lines._line("JKK3227", "Joseph Kinuthia", "BOM", "branch", "Naivasha",
+                           "Nelly Kibet", "nelly.kibet@hfcb.co.ke")
+        roster = {"JKK3227": ("Joseph Kinuthia", "CSO", "EMBU BRANCH", "3227", True)}
+        acting = {"JKK3227": [{"reason": "acting", "from": "2026-05", "to": "2026-08"}]}
+        with mock.patch.object(wc, "proration", return_value=acting), \
+                mock.patch.object(wc, "roster_roles", return_value=roster):
+            got = lines.use_branch_manager_page([line])[0]
+            during = lines.follow_recorded_moves([line], datetime.date(2026, 8, 31))[0]
+        self.assertEqual((got["unit_name"], got["role_title"]), ("Embu", "CSO"))
+        self.assertEqual(got["manager_name"], "Embu Manager")
+        self.assertEqual(got["manager_email"], "embu.manager@hfcb.co.ke")
+        self.assertEqual(during["manager_name"], "Nelly Kibet")    # still acting
+        with mock.patch.object(wc, "proration", return_value={}), \
+                mock.patch.object(wc, "roster_roles", return_value=roster):
+            # Nothing recorded: the List stands.
+            self.assertEqual(lines.use_branch_manager_page([line])[0]["manager_name"],
+                             "Nelly Kibet")
+
     def test_a_placeholder_becomes_the_real_manager(self):
         self._manager("CGK1784", "Real Manager", "Nyeri Branch", "Real.Manager@hfcb.co.ke")
         got = lines.use_branch_manager_page(

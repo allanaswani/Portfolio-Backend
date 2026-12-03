@@ -2755,6 +2755,22 @@ def role_after_change(spec, book, holder, month):
     return role, spec.role_sheets[role], branch
 
 
+def moved_since_list(sales_code, month):
+    """True when an administrator recorded a change for ``sales_code`` that
+    has started by ``month`` (a date): a role change, promotion or branch
+    transfer from its month on, or an acting period that has ended. From then
+    on the roster, not the desk's List, says where the person sits - the rule
+    :func:`role_after_change` applies to the card."""
+    now = (month.year, month.month)
+    for e in proration().get((sales_code or "").replace(" ", "").upper()) or []:
+        if (e.get("reason") in ("role_change", "promotion", "transfer")
+                and _ym(e.get("from")) and _ym(e["from"]) <= now):
+            return True
+        if e.get("reason") == "acting" and _ym(e.get("to")) and _ym(e["to"]) < now:
+            return True
+    return False
+
+
 def holders(book, keep_off=False):
     """The workbook's card holders. Somebody on the no-card list (see
     :func:`no_card`) is left out from their month on; ``keep_off`` keeps them

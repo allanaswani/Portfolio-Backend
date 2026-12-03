@@ -277,6 +277,38 @@ def _is_branch_manager(title):
         or "branch business manager" in words
 
 
+def follow_recorded_moves(lines, today=None):
+    """Move a branch line to the person's current branch once a recorded change
+    has started (see ``workbook_cards.moved_since_list``) and the roster's
+    active row puts them at another branch.
+
+    The desk's List can lag a move: Joseph Kinuthia (JKK3227) acted as BOM
+    Naivasha May-Aug 2026 and is a CSO at Embu, but the List still had him at
+    Naivasha, so Nelly Kibet's My Team listed him as her direct report. His card
+    already followed the move; his reporting line now does too. The manager is
+    left as "BM <branch>" so :func:`use_branch_manager_page` names the new
+    branch's manager, and nobody is named where the page has no single one.
+    """
+    import datetime
+
+    from .workbook_cards import _branch_name, moved_since_list, roster_roles
+
+    today = today or datetime.date.today()
+    roster = None
+    out = []
+    for line in lines:
+        if line["line_kind"] == "branch" and moved_since_list(line["person_code"], today):
+            roster = roster_roles() if roster is None else roster
+            found = roster.get(line["person_code"])
+            if (found and found[4] and _branch_key(found[2])
+                    and _branch_key(found[2]) != _branch_key(line["unit_name"])):
+                unit = _branch_name(found[2])
+                line = dict(line, unit_name=unit, role_title=_text(found[1]) or line["role_title"],
+                            manager_name=f"BM {unit}", manager_email="", manager_code="")
+        out.append(line)
+    return out
+
+
 def use_branch_manager_page(lines):
     """Settle who a branch's manager is from Administration's Branch Managers page.
 
@@ -288,6 +320,7 @@ def use_branch_manager_page(lines):
     """
     from .models import BranchFinalEmployeeDmcData
 
+    lines = follow_recorded_moves(lines)
     by_code, by_branch = {}, defaultdict(dict)
     for row in BranchFinalEmployeeDmcData.objects.filter(active=1).exclude(exit=1):
         code = _text(row.sales_code).upper()

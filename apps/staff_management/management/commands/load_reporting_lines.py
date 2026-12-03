@@ -2,6 +2,7 @@
 
     manage.py load_reporting_lines "BB_Scorecards.xlsb" "Portfolio.xlsb" --apply
     manage.py load_reporting_lines --rosters --apply
+    manage.py load_reporting_lines --from-loaded --apply   # the workbooks already loaded
 
 Without --apply it only reports. See apps/staff_management/reporting_lines.py.
 """
@@ -18,10 +19,15 @@ class Command(BaseCommand):
         parser.add_argument("files", nargs="*", help="Workbooks or sheets to read.")
         parser.add_argument("--rosters", action="store_true",
                             help="Also read the DMC roster and the DSR list.")
+        parser.add_argument("--from-loaded", action="store_true",
+                            help="Read the scorecard workbooks already loaded, and the rosters.")
         parser.add_argument("--apply", action="store_true", help="Save the result.")
 
     def handle(self, *args, **options):
         apply = options["apply"]
+        if options["from_loaded"]:
+            self.stdout.write(str(lines.refresh_from_loaded(apply=apply)
+                                  or "No scorecard workbook is loaded yet."))
         for path in options["files"]:
             with open(path, "rb") as held:
                 upload = _Named(held, path)
