@@ -35,6 +35,7 @@ urlpatterns = [
     path("large_cash/", include("apps.large_cash.urls")),
     path("service_desk/", include("apps.service_desk.urls")),
     path("design_briefs/", include("apps.design_briefs.urls")),
+    path("finance/", include("apps.finance.urls")),
 
     # New feature APIs (v1 prefix for new frontend)
     path("api/v1/analytics/", include("apps.analytics.urls")),

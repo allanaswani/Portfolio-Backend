@@ -92,6 +92,9 @@ NEW_ROLES = (
     # Finance - Branch Performance Dashboard (DWH MVP2): reads the branch
     # P&L and loads the month's Branch Accounts workbook.
     "finance",
+    # Finance - checker for annex classification adjustments (apps/finance):
+    # approves, returns or rejects what a "finance" maker submits.
+    "finance_checker",
     # Telesales / Referrals module (apps/referrals) — the groups themselves are
     # created by referrals migration 0002; registered here so they carry a
     # description and tier on the Users screen instead of rendering blank.
@@ -168,6 +171,7 @@ NEW_ROLE_DESCRIPTIONS = {
     "archives_officer": "Records & Registry — archives officer (transfers/destruction).",
     "business_performance": "Strategy & Business Performance — executive cockpit + targets (director).",
     "finance": "Finance — Branch Performance Dashboard: branch P&L, loads the month's Branch Accounts.",
+    "finance_checker": "Finance — checker: approves, returns or rejects annex classification adjustments.",
     "telesales_supervisor": "Telesales — supervisor; allocates referrals and sees the whole queue.",
     "telesales_agent": "Telesales — agent; works the referrals allocated to them.",
     "referrals_user": "Referrals — captures referrals and works the ones allocated to them.",
@@ -226,6 +230,7 @@ ROLE_TO_TIER = {
     # strategy & business performance
     "business_performance": ROLE_MANAGER,
     "finance": ROLE_MANAGER,
+    "finance_checker": ROLE_MANAGER,
     # telesales / referrals — apps/referrals gates on the group NAME, not on the
     # tier, so these entries only decide the badge shown on the Users screen.
     "telesales_supervisor": ROLE_MANAGER,
