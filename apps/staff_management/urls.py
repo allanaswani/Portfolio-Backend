@@ -160,6 +160,7 @@ urlpatterns = [
 
     # Trade finance (managed → full CRUD + CSV)
     path("trade-finance/upload-csv/", lv.TradeFinanceCsvUploadView.as_view()),
+    path("trade-finance/summary/",    lv.TradeFinanceSummaryView.as_view()),
     path("trade-finance/<int:pk>/",   lv.TradeFinanceDetailView.as_view()),
     path("trade-finance/",            lv.TradeFinanceListCreateView.as_view()),
 

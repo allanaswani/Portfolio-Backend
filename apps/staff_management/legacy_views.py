@@ -412,6 +412,50 @@ class TradeFinanceListCreateView(generics.ListCreateAPIView):
 
 
 @extend_schema(tags=TAG)
+class TradeFinanceSummaryView(APIView):
+    """GET trade-finance/summary/ - the trade book over EVERY record, in shillings.
+
+    amount_fcy is in the guarantee's own currency, so the KES figure is
+    amount_fcy x fx_rate exactly as the Trade Finance report computes amount_lcy
+    (datawarehouse-etls trade_finance_report.py, lines 768 and 3194; a 0 rate
+    gives 0 there too, and the upload already turns a blank rate into 1).
+    Business Performance used to add
+    USD, EUR and KES amounts together as shillings, and read a `balance` field
+    the table does not have, so its balance tile and chart were always empty.
+    ``?year=`` limits it to one year."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        from django.db.models import Count, DecimalField, ExpressionWrapper, F, Sum
+
+        qs = TradeFinanceData.objects.all()
+        if request.query_params.get("year"):
+            qs = qs.filter(year=str(request.query_params["year"]).strip())
+        kes = ExpressionWrapper(F("amount_fcy") * F("fx_rate"),
+                                output_field=DecimalField(max_digits=38, decimal_places=6))
+        qs = qs.annotate(amount_kes=kes)
+        totals = qs.aggregate(facilities=Count("id"), amount_kes=Sum("amount_kes"),
+                              commission_kes=Sum("commission_lcy"))
+        money = lambda v: round(float(v or 0), 2)
+        by_product = (qs.values("product_type").annotate(count=Count("id"), amount_kes=Sum("amount_kes"))
+                      .order_by("-amount_kes"))
+        by_currency = (qs.values("currency").annotate(count=Count("id"), amount_fcy=Sum("amount_fcy"),
+                                                      amount_kes=Sum("amount_kes"))
+                       .order_by("-amount_kes"))
+        return Response({
+            "facilities": totals["facilities"],
+            "amount_kes": money(totals["amount_kes"]),
+            "commission_kes": money(totals["commission_kes"]),
+            "by_product": [{"label": (r["product_type"] or "").strip() or "Other", "count": r["count"],
+                            "amount_kes": money(r["amount_kes"])} for r in by_product],
+            "by_currency": [{"currency": (r["currency"] or "").strip().upper() or "KES", "count": r["count"],
+                             "amount_fcy": money(r["amount_fcy"]), "amount_kes": money(r["amount_kes"])}
+                            for r in by_currency],
+        })
+
+
+@extend_schema(tags=TAG)
 class TradeFinanceDetailView(generics.RetrieveUpdateDestroyAPIView):
     permission_classes = [IsAuthenticated, AdministrationWrites]
     serializer_class = TradeFinanceDataSerializer
