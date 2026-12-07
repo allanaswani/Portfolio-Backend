@@ -242,14 +242,15 @@ class Feedback(models.Model):
         ("NPL", "NPL"),
         ("NPS", "NPS"),
     ]
-    PRODUCT_TYPE_CHOICES = [("Deposit", "Deposit"), ("Loan", "Loan"), ("Both", "Both")]
+    # Feedback before Dec 2026 used Deposit / Loan / Both; since then the RM picks the bank's product from
+    # product_mapping (product_description, up to 255 characters), so the field is free text, not choices.
     LEAD_CHOICES = [("Active", "Active"), ("Closed", "Closed")]
 
     cust_id = models.BigIntegerField()
     sales_code = models.TextField(blank=True, null=True)
     date = models.DateField(default=date.today)
     category = models.CharField(choices=CONTACT_CHOICES, max_length=32)
-    product_type = models.CharField(choices=PRODUCT_TYPE_CHOICES, max_length=32)
+    product_type = models.CharField(max_length=255)
     lead = models.CharField(choices=LEAD_CHOICES, max_length=32)
     verbatim = models.TextField(max_length=1000)
     history = HistoricalRecords()

@@ -44,7 +44,7 @@ DDL = [
         cust_id integer, loan_account_no text, euro_book_balance numeric,
         installment_amount numeric, total_arrears numeric, days_in_arrears integer,
         last_transaction_date date, next_installment_date date, delay_officer text,
-        loan_product text, branch integer)""",
+        loan_product text, branch integer, eom_date timestamp)""",
     "CREATE TABLE IF NOT EXISTS product_mapping (code integer, product_description text)",
     """CREATE TABLE IF NOT EXISTS retail_allocated_portfolio (
         cust_id integer, sales_code text, rm_name text, branch integer,
@@ -175,3 +175,35 @@ class ArrearsFanOutTests(TestCase):
         rows = LoansProductArrearsSummaryManager().product_arrears_summary()
         self.assertEqual(len(rows), 1)
         self.assertEqual(int(rows[0]["total_arrears_amount"]), 200)
+
+    def test_a_loan_stored_twice_in_loans_is_listed_and_summed_once(self):
+        """loans itself can carry the same account twice (RM meeting, Dec 2026:
+        one loan shown three times on the Loan Arrears list). The newest row wins."""
+        with connection.cursor() as cur:
+            cur.execute("UPDATE loans SET eom_date = CURRENT_DATE")
+            cur.execute("""INSERT INTO loans
+              (cust_id, loan_account_no, euro_book_balance, installment_amount,
+               total_arrears, days_in_arrears, delay_officer, loan_product, branch, eom_date)
+              VALUES (1,'0500000522 ',999,50,999,2,'E1','1',250,'2020-01-01')""")
+        rows = LoansArrearsAccountsListManager().accounts_in_arrears_by_rm_code("3914")
+        self.assertEqual(len(rows), 2)
+        s = LoansArrearsSummaryManager().high_level_summary_by_rm_code("3914")
+        self.assertEqual(int(s["total_outstanding_loan_amount"]), 2000)
+
+    def test_officer_is_the_collections_desk_book(self):
+        """Officer = core banking's delay_officer named by the app user who works
+        that code; where core banking left it blank, the desk's own allocation."""
+        from django.contrib.auth.models import User
+        from apps.hf_collections.models import CollectionAllocation
+        u = User.objects.create(username="jk", first_name="John", last_name="Kamau")
+        u.profile.sales_code = "e1"
+        u.profile.save()
+        with connection.cursor() as cur:
+            cur.execute("UPDATE loans SET delay_officer = '' WHERE cust_id = 2")
+        CollectionAllocation.objects.create(cust_id=2, collection_officer_code="C77",
+                                            collection_officer_name="Mary Wanjiku")
+        rows = {r["cust_id"]: r for r in
+                LoansArrearsAccountsListManager().accounts_in_arrears_by_rm_code("3914")}
+        self.assertEqual(rows[1]["delay_officer_name"], "John Kamau")
+        self.assertEqual(rows[2]["delay_officer"], "C77")
+        self.assertEqual(rows[2]["delay_officer_name"], "Mary Wanjiku")

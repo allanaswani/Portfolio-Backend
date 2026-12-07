@@ -96,7 +96,7 @@ class LoansArrearsSummaryManager(models.Manager):
                             WHEN SUM(euro_book_balance) > 0 THEN (SUM(total_arrears) / SUM(euro_book_balance))
                             ELSE 0
                         END AS percent_portfolio_in_arrears
-                    FROM loans lns
+                    FROM (SELECT DISTINCT ON (TRIM(loan_account_no)) * FROM loans ORDER BY TRIM(loan_account_no), eom_date DESC NULLS LAST, ctid DESC) lns
                     INNER JOIN (
                         SELECT DISTINCT ON (cust_id) cust_id, rm_name, sales_code
                         FROM retail_allocated_portfolio
@@ -177,7 +177,7 @@ class LoansArrearsSummaryManager(models.Manager):
                             WHEN SUM(euro_book_balance) > 0 THEN (SUM(total_arrears) / SUM(euro_book_balance))
                             ELSE 0
                         END AS percent_portfolio_in_arrears
-                    FROM loans lns
+                    FROM (SELECT DISTINCT ON (TRIM(loan_account_no)) * FROM loans ORDER BY TRIM(loan_account_no), eom_date DESC NULLS LAST, ctid DESC) lns
                     INNER JOIN (
                         SELECT DISTINCT ON (brn_code) brn_code, staff_branch
                         FROM branch_final_employee_dmc_data
@@ -232,7 +232,7 @@ class LoansArrearsSummaryManager(models.Manager):
                             WHEN SUM(euro_book_balance) > 0 THEN (SUM(total_arrears) / SUM(euro_book_balance))
                             ELSE 0
                         END AS percent_portfolio_in_arrears
-                    FROM loans lns
+                    FROM (SELECT DISTINCT ON (TRIM(loan_account_no)) * FROM loans ORDER BY TRIM(loan_account_no), eom_date DESC NULLS LAST, ctid DESC) lns
                     INNER JOIN (
                         SELECT DISTINCT ON (cust_id)
                             cust_id, latin_surname, banking_segment, segment
@@ -300,7 +300,7 @@ class LoansArrearsDPDBucketSummaryManager(models.Manager):
                     lns.euro_book_balance,
                     lns.total_arrears,
                     COALESCE(mov_sum.loan_loss, 0) AS loan_loss
-                FROM loans lns
+                FROM (SELECT DISTINCT ON (TRIM(loan_account_no)) * FROM loans ORDER BY TRIM(loan_account_no), eom_date DESC NULLS LAST, ctid DESC) lns
                 LEFT JOIN mov_sum
                     ON REGEXP_REPLACE(TRIM(lns.loan_account_no), '^0+', '') = mov_sum.loan_account_no
                 LEFT JOIN mov_latest
@@ -412,7 +412,7 @@ class LoansArrearsDPDBucketSummaryManager(models.Manager):
                     lns.euro_book_balance,
                     lns.total_arrears,
                     COALESCE(mov_sum.loan_loss, 0) AS loan_loss
-                FROM loans lns
+                FROM (SELECT DISTINCT ON (TRIM(loan_account_no)) * FROM loans ORDER BY TRIM(loan_account_no), eom_date DESC NULLS LAST, ctid DESC) lns
                 LEFT JOIN mov_sum
                     ON REGEXP_REPLACE(TRIM(lns.loan_account_no), '^0+', '') = mov_sum.loan_account_no
                 LEFT JOIN mov_latest
@@ -525,7 +525,7 @@ class LoansArrearsDPDBucketSummaryManager(models.Manager):
                     lns.euro_book_balance,
                     lns.total_arrears,
                     COALESCE(mov_sum.loan_loss, 0) AS loan_loss
-                FROM loans lns
+                FROM (SELECT DISTINCT ON (TRIM(loan_account_no)) * FROM loans ORDER BY TRIM(loan_account_no), eom_date DESC NULLS LAST, ctid DESC) lns
                 LEFT JOIN mov_sum
                     ON REGEXP_REPLACE(TRIM(lns.loan_account_no), '^0+', '') = mov_sum.loan_account_no
                 LEFT JOIN mov_latest
@@ -639,7 +639,7 @@ class LoansArrearsDPDBucketSummaryManager(models.Manager):
                     lns.euro_book_balance,
                     lns.total_arrears,
                     COALESCE(mov_sum.loan_loss, 0) AS loan_loss
-                FROM loans lns
+                FROM (SELECT DISTINCT ON (TRIM(loan_account_no)) * FROM loans ORDER BY TRIM(loan_account_no), eom_date DESC NULLS LAST, ctid DESC) lns
                 LEFT JOIN mov_sum
                     ON REGEXP_REPLACE(TRIM(lns.loan_account_no), '^0+', '') = mov_sum.loan_account_no
                 LEFT JOIN mov_latest
@@ -763,7 +763,7 @@ class LoansProductArrearsSummaryManager(models.Manager):
                     lns.euro_book_balance,
                     lns.total_arrears,
                     COALESCE(mov_sum.loan_loss, 0) AS loan_loss
-                FROM loans lns
+                FROM (SELECT DISTINCT ON (TRIM(loan_account_no)) * FROM loans ORDER BY TRIM(loan_account_no), eom_date DESC NULLS LAST, ctid DESC) lns
                 LEFT JOIN mov_sum
                     ON REGEXP_REPLACE(TRIM(lns.loan_account_no), '^0+', '') = mov_sum.loan_account_no
                 LEFT JOIN mov_latest
@@ -867,7 +867,7 @@ class LoansProductArrearsSummaryManager(models.Manager):
                     lns.euro_book_balance,
                     lns.total_arrears,
                     COALESCE(mov_sum.loan_loss, 0) AS loan_loss
-                FROM loans lns
+                FROM (SELECT DISTINCT ON (TRIM(loan_account_no)) * FROM loans ORDER BY TRIM(loan_account_no), eom_date DESC NULLS LAST, ctid DESC) lns
                 LEFT JOIN mov_sum
                     ON REGEXP_REPLACE(TRIM(lns.loan_account_no), '^0+', '') = mov_sum.loan_account_no
                 LEFT JOIN mov_latest
@@ -972,7 +972,7 @@ class LoansProductArrearsSummaryManager(models.Manager):
                     lns.euro_book_balance,
                     lns.total_arrears,
                     COALESCE(mov_sum.loan_loss, 0) AS loan_loss
-                FROM loans lns
+                FROM (SELECT DISTINCT ON (TRIM(loan_account_no)) * FROM loans ORDER BY TRIM(loan_account_no), eom_date DESC NULLS LAST, ctid DESC) lns
                 LEFT JOIN mov_sum
                     ON REGEXP_REPLACE(TRIM(lns.loan_account_no), '^0+', '') = mov_sum.loan_account_no
                 LEFT JOIN mov_latest
@@ -1078,7 +1078,7 @@ class LoansProductArrearsSummaryManager(models.Manager):
                     lns.euro_book_balance,
                     lns.total_arrears,
                     COALESCE(mov_sum.loan_loss, 0) AS loan_loss
-                FROM loans lns
+                FROM (SELECT DISTINCT ON (TRIM(loan_account_no)) * FROM loans ORDER BY TRIM(loan_account_no), eom_date DESC NULLS LAST, ctid DESC) lns
                 LEFT JOIN mov_sum
                     ON REGEXP_REPLACE(TRIM(lns.loan_account_no), '^0+', '') = mov_sum.loan_account_no
                 LEFT JOIN mov_latest
@@ -1195,10 +1195,10 @@ class LoansArrearsAccountsListManager(models.Manager):
                 lns.days_in_arrears,
                 lns.last_transaction_date,
                 lns.next_installment_date,
-                lns.delay_officer,
-                be.full_name AS delay_officer_name,
+                desk.officer_code AS delay_officer,
+                desk.officer_name AS delay_officer_name,
                 rap.rm_name
-            FROM loans lns
+            FROM (SELECT DISTINCT ON (TRIM(loan_account_no)) * FROM loans ORDER BY TRIM(loan_account_no), eom_date DESC NULLS LAST, ctid DESC) lns
             LEFT JOIN mov_sum
                 ON REGEXP_REPLACE(TRIM(lns.loan_account_no), '^0+', '') = mov_sum.loan_account_no
             LEFT JOIN mov_latest
@@ -1229,12 +1229,27 @@ class LoansArrearsAccountsListManager(models.Manager):
                 ORDER BY brn_code, (staff_branch IS NULL), active DESC NULLS LAST,
                          date_update_etl DESC NULLS LAST, ctid DESC
             ) bfedd ON bfedd.brn_code = lns.branch
-            LEFT JOIN (
-                SELECT DISTINCT ON (TRIM(bank_id)) TRIM(bank_id) AS bank_id, full_name
-                FROM bank_employee
-                WHERE NULLIF(TRIM(bank_id), '') IS NOT NULL
-                ORDER BY TRIM(bank_id), ctid DESC
-            ) be ON be.bank_id = TRIM(lns.delay_officer)
+            LEFT JOIN hf_collections_allocation ca
+                ON ca.cust_id = lns.cust_id AND ca.is_active
+            LEFT JOIN LATERAL (
+                SELECT
+                    COALESCE(NULLIF(TRIM(lns.delay_officer), ''), NULLIF(TRIM(ca.collection_officer_code), ''))
+                        AS officer_code,
+                    COALESCE(
+                        CASE WHEN NULLIF(TRIM(lns.delay_officer), '') IS NULL
+                             THEN NULLIF(TRIM(ca.collection_officer_name), '') END,
+                        (SELECT NULLIF(TRIM(COALESCE(u.first_name, '') || ' ' || COALESCE(u.last_name, '')), '')
+                         FROM portfolio_profile p JOIN auth_user u ON u.id = p.user_id
+                         WHERE LOWER(TRIM(p.sales_code)) = LOWER(COALESCE(NULLIF(TRIM(lns.delay_officer), ''),
+                                                                          TRIM(ca.collection_officer_code)))
+                         ORDER BY u.is_active DESC, u.last_login DESC NULLS LAST
+                         LIMIT 1),
+                        (SELECT NULLIF(TRIM(e.full_name), '') FROM bank_employee e
+                         WHERE TRIM(e.bank_id) = TRIM(lns.delay_officer)
+                         ORDER BY e.ctid DESC LIMIT 1),
+                        COALESCE(NULLIF(TRIM(lns.delay_officer), ''), NULLIF(TRIM(ca.collection_officer_code), ''))
+                    ) AS officer_name
+            ) desk ON TRUE
             WHERE lns.days_in_arrears > 0
             ORDER BY lns.days_in_arrears ASC,
                 CASE mov_latest.current_grade
@@ -1317,10 +1332,10 @@ class LoansArrearsAccountsListManager(models.Manager):
                 lns.days_in_arrears,
                 lns.last_transaction_date,
                 lns.next_installment_date,
-                lns.delay_officer,
-                be.full_name AS delay_officer_name,
+                desk.officer_code AS delay_officer,
+                desk.officer_name AS delay_officer_name,
                 rap.rm_name
-            FROM loans lns
+            FROM (SELECT DISTINCT ON (TRIM(loan_account_no)) * FROM loans ORDER BY TRIM(loan_account_no), eom_date DESC NULLS LAST, ctid DESC) lns
             LEFT JOIN mov_sum
                 ON REGEXP_REPLACE(TRIM(lns.loan_account_no), '^0+', '') = mov_sum.loan_account_no
             LEFT JOIN mov_latest
@@ -1351,12 +1366,27 @@ class LoansArrearsAccountsListManager(models.Manager):
                 ORDER BY brn_code, (staff_branch IS NULL), active DESC NULLS LAST,
                          date_update_etl DESC NULLS LAST, ctid DESC
             ) bfedd ON bfedd.brn_code = lns.branch
-            LEFT JOIN (
-                SELECT DISTINCT ON (TRIM(bank_id)) TRIM(bank_id) AS bank_id, full_name
-                FROM bank_employee
-                WHERE NULLIF(TRIM(bank_id), '') IS NOT NULL
-                ORDER BY TRIM(bank_id), ctid DESC
-            ) be ON be.bank_id = TRIM(lns.delay_officer)
+            LEFT JOIN hf_collections_allocation ca
+                ON ca.cust_id = lns.cust_id AND ca.is_active
+            LEFT JOIN LATERAL (
+                SELECT
+                    COALESCE(NULLIF(TRIM(lns.delay_officer), ''), NULLIF(TRIM(ca.collection_officer_code), ''))
+                        AS officer_code,
+                    COALESCE(
+                        CASE WHEN NULLIF(TRIM(lns.delay_officer), '') IS NULL
+                             THEN NULLIF(TRIM(ca.collection_officer_name), '') END,
+                        (SELECT NULLIF(TRIM(COALESCE(u.first_name, '') || ' ' || COALESCE(u.last_name, '')), '')
+                         FROM portfolio_profile p JOIN auth_user u ON u.id = p.user_id
+                         WHERE LOWER(TRIM(p.sales_code)) = LOWER(COALESCE(NULLIF(TRIM(lns.delay_officer), ''),
+                                                                          TRIM(ca.collection_officer_code)))
+                         ORDER BY u.is_active DESC, u.last_login DESC NULLS LAST
+                         LIMIT 1),
+                        (SELECT NULLIF(TRIM(e.full_name), '') FROM bank_employee e
+                         WHERE TRIM(e.bank_id) = TRIM(lns.delay_officer)
+                         ORDER BY e.ctid DESC LIMIT 1),
+                        COALESCE(NULLIF(TRIM(lns.delay_officer), ''), NULLIF(TRIM(ca.collection_officer_code), ''))
+                    ) AS officer_name
+            ) desk ON TRUE
             WHERE lns.days_in_arrears > 0
               AND LOWER(TRIM(rap.sales_code)) = LOWER(TRIM(%s))
             ORDER BY lns.days_in_arrears ASC,
@@ -1440,10 +1470,10 @@ class LoansArrearsAccountsListManager(models.Manager):
                 lns.days_in_arrears,
                 lns.last_transaction_date,
                 lns.next_installment_date,
-                lns.delay_officer,
-                be.full_name AS delay_officer_name,
+                desk.officer_code AS delay_officer,
+                desk.officer_name AS delay_officer_name,
                 rap.rm_name
-            FROM loans lns
+            FROM (SELECT DISTINCT ON (TRIM(loan_account_no)) * FROM loans ORDER BY TRIM(loan_account_no), eom_date DESC NULLS LAST, ctid DESC) lns
             LEFT JOIN mov_sum
                 ON REGEXP_REPLACE(TRIM(lns.loan_account_no), '^0+', '') = mov_sum.loan_account_no
             LEFT JOIN mov_latest
@@ -1474,12 +1504,27 @@ class LoansArrearsAccountsListManager(models.Manager):
                 ORDER BY brn_code, (staff_branch IS NULL), active DESC NULLS LAST,
                          date_update_etl DESC NULLS LAST, ctid DESC
             ) bfedd ON bfedd.brn_code = lns.branch
-            LEFT JOIN (
-                SELECT DISTINCT ON (TRIM(bank_id)) TRIM(bank_id) AS bank_id, full_name
-                FROM bank_employee
-                WHERE NULLIF(TRIM(bank_id), '') IS NOT NULL
-                ORDER BY TRIM(bank_id), ctid DESC
-            ) be ON be.bank_id = TRIM(lns.delay_officer)
+            LEFT JOIN hf_collections_allocation ca
+                ON ca.cust_id = lns.cust_id AND ca.is_active
+            LEFT JOIN LATERAL (
+                SELECT
+                    COALESCE(NULLIF(TRIM(lns.delay_officer), ''), NULLIF(TRIM(ca.collection_officer_code), ''))
+                        AS officer_code,
+                    COALESCE(
+                        CASE WHEN NULLIF(TRIM(lns.delay_officer), '') IS NULL
+                             THEN NULLIF(TRIM(ca.collection_officer_name), '') END,
+                        (SELECT NULLIF(TRIM(COALESCE(u.first_name, '') || ' ' || COALESCE(u.last_name, '')), '')
+                         FROM portfolio_profile p JOIN auth_user u ON u.id = p.user_id
+                         WHERE LOWER(TRIM(p.sales_code)) = LOWER(COALESCE(NULLIF(TRIM(lns.delay_officer), ''),
+                                                                          TRIM(ca.collection_officer_code)))
+                         ORDER BY u.is_active DESC, u.last_login DESC NULLS LAST
+                         LIMIT 1),
+                        (SELECT NULLIF(TRIM(e.full_name), '') FROM bank_employee e
+                         WHERE TRIM(e.bank_id) = TRIM(lns.delay_officer)
+                         ORDER BY e.ctid DESC LIMIT 1),
+                        COALESCE(NULLIF(TRIM(lns.delay_officer), ''), NULLIF(TRIM(ca.collection_officer_code), ''))
+                    ) AS officer_name
+            ) desk ON TRUE
             WHERE lns.days_in_arrears > 0
               AND LOWER(TRIM(bfedd.staff_branch)) LIKE LOWER(%s)
             ORDER BY lns.days_in_arrears ASC,
@@ -1564,10 +1609,10 @@ class LoansArrearsAccountsListManager(models.Manager):
                 lns.days_in_arrears,
                 lns.last_transaction_date,
                 lns.next_installment_date,
-                lns.delay_officer,
-                be.full_name AS delay_officer_name,
+                desk.officer_code AS delay_officer,
+                desk.officer_name AS delay_officer_name,
                 rap.rm_name
-            FROM loans lns
+            FROM (SELECT DISTINCT ON (TRIM(loan_account_no)) * FROM loans ORDER BY TRIM(loan_account_no), eom_date DESC NULLS LAST, ctid DESC) lns
             LEFT JOIN mov_sum
                 ON REGEXP_REPLACE(TRIM(lns.loan_account_no), '^0+', '') = mov_sum.loan_account_no
             LEFT JOIN mov_latest
@@ -1598,12 +1643,27 @@ class LoansArrearsAccountsListManager(models.Manager):
                 ORDER BY brn_code, (staff_branch IS NULL), active DESC NULLS LAST,
                          date_update_etl DESC NULLS LAST, ctid DESC
             ) bfedd ON bfedd.brn_code = lns.branch
-            LEFT JOIN (
-                SELECT DISTINCT ON (TRIM(bank_id)) TRIM(bank_id) AS bank_id, full_name
-                FROM bank_employee
-                WHERE NULLIF(TRIM(bank_id), '') IS NOT NULL
-                ORDER BY TRIM(bank_id), ctid DESC
-            ) be ON be.bank_id = TRIM(lns.delay_officer)
+            LEFT JOIN hf_collections_allocation ca
+                ON ca.cust_id = lns.cust_id AND ca.is_active
+            LEFT JOIN LATERAL (
+                SELECT
+                    COALESCE(NULLIF(TRIM(lns.delay_officer), ''), NULLIF(TRIM(ca.collection_officer_code), ''))
+                        AS officer_code,
+                    COALESCE(
+                        CASE WHEN NULLIF(TRIM(lns.delay_officer), '') IS NULL
+                             THEN NULLIF(TRIM(ca.collection_officer_name), '') END,
+                        (SELECT NULLIF(TRIM(COALESCE(u.first_name, '') || ' ' || COALESCE(u.last_name, '')), '')
+                         FROM portfolio_profile p JOIN auth_user u ON u.id = p.user_id
+                         WHERE LOWER(TRIM(p.sales_code)) = LOWER(COALESCE(NULLIF(TRIM(lns.delay_officer), ''),
+                                                                          TRIM(ca.collection_officer_code)))
+                         ORDER BY u.is_active DESC, u.last_login DESC NULLS LAST
+                         LIMIT 1),
+                        (SELECT NULLIF(TRIM(e.full_name), '') FROM bank_employee e
+                         WHERE TRIM(e.bank_id) = TRIM(lns.delay_officer)
+                         ORDER BY e.ctid DESC LIMIT 1),
+                        COALESCE(NULLIF(TRIM(lns.delay_officer), ''), NULLIF(TRIM(ca.collection_officer_code), ''))
+                    ) AS officer_name
+            ) desk ON TRUE
             WHERE lns.days_in_arrears > 0
               AND (UPPER(BTRIM(c.banking_segment)) = ANY(%s) OR UPPER(BTRIM(c.segment)) = ANY(%s))
             ORDER BY lns.days_in_arrears ASC,

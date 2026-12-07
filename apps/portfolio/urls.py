@@ -23,6 +23,7 @@ urlpatterns = [
     path("rm/", views.RmListView.as_view()),
     path("prospects/", views.ProspectsListView.as_view()),
     path("feedback/", views.FeedbackListView.as_view()),
+    path("feedback_products/", views.FeedbackProductsView.as_view()),
     path("feedback_summ_by_lead/", views.FeedbackSummByLeadView.as_view()),
     path("feedback_summ_contactability/", views.FeedbackSummContactabilityView.as_view()),
     path("feedback_customers_not_contacted/", views.FeedbackCustomersNotContactedView.as_view()),
