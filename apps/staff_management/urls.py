@@ -148,6 +148,7 @@ urlpatterns = [
 
     # Insurance policies (managed → full CRUD + CSV)
     path("insurance-policy/upload-csv/", lv.InsurancePolicyCsvUploadView.as_view()),
+    path("insurance-policy/summary/",    lv.InsurancePolicySummaryView.as_view()),
     path("insurance-policy/<int:pk>/",   lv.InsurancePolicyDetailView.as_view()),
     path("insurance-policy/",            lv.InsurancePolicyListCreateView.as_view()),
     path("premium-types-mapping/upload-csv/", lv.PremiumTypeMappingCsvUploadView.as_view()),

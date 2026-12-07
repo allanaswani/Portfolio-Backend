@@ -26,6 +26,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from core.pagination import StandardPagination
+from core.search import ServerDownloadMixin
 from core.csv_upload import AmendingCsvUploadView
 
 from . import rm_kpi_base_summary_service
@@ -196,7 +197,7 @@ class DrawdownCsvUploadView(BaseCsvUploadView):
 
 
 @extend_schema(tags=TAG)
-class DrawdownDailyListView(generics.ListCreateAPIView):
+class DrawdownDailyListView(ServerDownloadMixin, generics.ListCreateAPIView):
     # ListCreate (not List): the old drawdown-daily/ accepted POSTs from the
     # data-management screens. drawdown_daily is unmanaged, but DB_*/DW_* point
     # at the same physical database in this deployment, so the write lands in
@@ -206,8 +207,12 @@ class DrawdownDailyListView(generics.ListCreateAPIView):
     permission_classes = [IsAuthenticated, AdministrationWrites]
     serializer_class = DrawdownDailySerializer
     pagination_class = StandardPagination
-    filter_backends = [DjangoFilterBackend]
+    # Server search + paging + one-request download (QA DT-003, Dec 2026: the
+    # screen crawled pages in the browser and stopped at 5,000 rows).
+    filter_backends = [DjangoFilterBackend, SearchFilter]
     filterset_fields = ["cust_id", "unit_code", "id_product", "customer_segment"]
+    search_fields = ["account_number", "cust_id", "customer_name", "salesperson", "product_desc",
+                     "customer_segment"]
     queryset = DrawdownDaily.objects.all().order_by("-id")
 
 
@@ -245,13 +250,41 @@ class DrawdownDailyDetailView(generics.RetrieveUpdateDestroyAPIView):
 # ── Insurance policies (managed) ──────────────────────────────────────────────
 
 @extend_schema(tags=TAG)
-class InsurancePolicyListCreateView(generics.ListCreateAPIView):
+class InsurancePolicyListCreateView(ServerDownloadMixin, generics.ListCreateAPIView):
     permission_classes = [IsAuthenticated, AdministrationWrites]
     serializer_class = InsurancePolicySerializer
     pagination_class = StandardPagination
-    filter_backends = [DjangoFilterBackend]
+    filter_backends = [DjangoFilterBackend, SearchFilter]   # QA DT-003: server paging, no 5,000 cap
     filterset_fields = ["branch", "code", "rm", "month", "year", "product", "underwriter"]
+    search_fields = ["insured", "policy_no", "r_number", "sales_person", "code", "branch", "product", "rm"]
     queryset = InsurancePolicy.objects.all().order_by("-id")
+
+
+@extend_schema(tags=TAG)
+class InsurancePolicySummaryView(APIView):
+    """GET insurance-policy/summary/ - policy count, premiums and sum insured over
+    EVERY policy, and by product. The Business Performance Bancassurance tiles
+    added these up in the browser from a list capped at 5,000 rows (QA DT-003)."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        from django.db.models import Count, Sum, Value
+        from django.db.models.functions import Coalesce, NullIf, Trim
+
+        qs = InsurancePolicy.objects.all()
+        totals = qs.aggregate(policies=Count("id"), premiums=Sum("premiums"), sum_insured=Sum("sum_insured"))
+        by_product = (qs.annotate(label=Coalesce(NullIf(Trim("product"), Value("")), Value("Other")))
+                      .values("label").annotate(count=Count("id"), premiums=Sum("premiums"))
+                      .order_by("-premiums"))
+        money = lambda v: float(v or 0)
+        return Response({
+            "policies": totals["policies"],
+            "premiums": money(totals["premiums"]),
+            "sum_insured": money(totals["sum_insured"]),
+            "by_product": [{"label": r["label"], "count": r["count"], "premiums": money(r["premiums"])}
+                           for r in by_product],
+        })
 
 
 @extend_schema(tags=TAG)
@@ -449,23 +482,26 @@ class CustMonthlyFtpCsvUploadView(BaseCsvUploadView):
 # ── Weighted-sales warehouse reads (read-only) ────────────────────────────────
 
 @extend_schema(tags=TAG)
-class DailySalesAccountsWithCtoListView(generics.ListAPIView):
+class DailySalesAccountsWithCtoListView(ServerDownloadMixin, generics.ListAPIView):
     permission_classes = [IsAuthenticated, AdministrationWrites]
     serializer_class = DailySalesAccountsWithCtoSerializer
     pagination_class = StandardPagination
-    filter_backends = [DjangoFilterBackend]
+    filter_backends = [DjangoFilterBackend, SearchFilter]   # QA DT-003: server paging, no 5,000 cap
     filterset_fields = ["cust_cif", "brn_code", "sale_code", "customer_segment", "account_status"]
-    queryset = DailySalesAccountsWithCto.objects.all()
+    search_fields = ["acc_num", "cust_cif", "full_name", "sale_code", "customer_segment", "account_status"]
+    # A fixed order, or a page can repeat or skip rows between requests.
+    queryset = DailySalesAccountsWithCto.objects.all().order_by("-id")
 
 
 @extend_schema(tags=TAG)
-class DailyDormancyConvertedAccountListView(generics.ListAPIView):
+class DailyDormancyConvertedAccountListView(ServerDownloadMixin, generics.ListAPIView):
     permission_classes = [IsAuthenticated, AdministrationWrites]
     serializer_class = DailyDormancyConvertedAccountSerializer
     pagination_class = StandardPagination
-    filter_backends = [DjangoFilterBackend]
+    filter_backends = [DjangoFilterBackend, SearchFilter]   # QA DT-003: server paging, no 5,000 cap
     filterset_fields = ["cust_cif", "brn_code", "customer_segment", "current_status"]
-    queryset = DailyDormancyConvertedAccount.objects.all()
+    search_fields = ["acc_num", "cust_cif", "full_name", "customer_segment", "current_status", "action_user"]
+    queryset = DailyDormancyConvertedAccount.objects.all().order_by("-id")
 
 
 @extend_schema(tags=TAG)

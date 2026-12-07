@@ -16,20 +16,17 @@ from rest_framework.permissions import IsAuthenticated
 from core.pagination import StandardPagination
 
 
-class DynamicColumnSearchListView(generics.ListAPIView):
-    """List view that filters by any query param matching a model field name.
+class ServerDownloadMixin:
+    """``?download=csv`` / ``?download=xlsx`` on a list view returns the WHOLE
+    filtered list as one file, written from the database. Export used to crawl
+    the list a page at a time in the browser: the customer allocation base is
+    365,278 rows at 100 a page, 3,653 requests one after another, and Portfolio
+    Reallocation's Export sat on "Preparing..." (25 Nov 2026).
 
-    ``?download=csv`` / ``?download=xlsx`` returns the WHOLE filtered list as
-    one file, written from the database. Export used to crawl the list a page
-    at a time in the browser: the customer allocation base is 365,278 rows
-    at 100 a page, 3,653 requests one after another, and Portfolio
-    Reallocation's Export sat on "Preparing..." (25 Nov 2026)."""
+    The file follows the view's own filters (``filter_queryset``), so it is the
+    list the screen shows, all of it."""
 
-    permission_classes = [IsAuthenticated]
-    pagination_class = StandardPagination
-    search_model = None  # set by subclass
-    # Params that control pagination/format rather than filtering.
-    IGNORED_PARAMS = {"page", "page_size", "format", "ordering", "download"}
+    search_model = None  # the model; defaults to the queryset's
 
     def list(self, request, *args, **kwargs):
         kind = str(request.query_params.get("download") or "").lower()
@@ -37,14 +34,18 @@ class DynamicColumnSearchListView(generics.ListAPIView):
             return self.download(kind)
         return super().list(request, *args, **kwargs)
 
+    def download_model(self):
+        return self.search_model or self.get_queryset().model
+
     def download_columns(self):
         """The columns the list shows (its serializer's) that are plain model
         fields, in the serializer's order."""
-        model_fields = {f.name for f in self.search_model._meta.concrete_fields}
-        model_fields |= {f.attname for f in self.search_model._meta.concrete_fields}
+        model = self.download_model()
+        model_fields = {f.name for f in model._meta.concrete_fields}
+        model_fields |= {f.attname for f in model._meta.concrete_fields}
         names = list(self.get_serializer().fields.keys())
         cols = [n for n in names if n in model_fields]
-        return cols or [f.name for f in self.search_model._meta.concrete_fields]
+        return cols or [f.name for f in model._meta.concrete_fields]
 
     def download(self, kind):
         import datetime
@@ -56,7 +57,7 @@ class DynamicColumnSearchListView(generics.ListAPIView):
         rows = self.filter_queryset(self.get_queryset()).values_list(*cols).iterator(
             chunk_size=5000)
         stamp = datetime.datetime.now().strftime("%Y-%m-%d_%H-%M")
-        name = f"{self.search_model.__name__}_{stamp}.{kind}"
+        name = f"{self.download_model().__name__}_{stamp}.{kind}"
         heads = [c.replace("_", " ").title() for c in cols]
 
         def plain(v):
@@ -111,6 +112,17 @@ class DynamicColumnSearchListView(generics.ListAPIView):
                                        "officedocument.spreadsheetml.sheet")
         response["Content-Disposition"] = f'attachment; filename="{name}"'
         return response
+
+
+class DynamicColumnSearchListView(ServerDownloadMixin, generics.ListAPIView):
+    """List view that filters by any query param matching a model field name,
+    with the whole-list download of :class:`ServerDownloadMixin`."""
+
+    permission_classes = [IsAuthenticated]
+    pagination_class = StandardPagination
+    search_model = None  # set by subclass
+    # Params that control pagination/format rather than filtering.
+    IGNORED_PARAMS = {"page", "page_size", "format", "ordering", "download"}
 
     def get_base_queryset(self):
         return self.search_model.objects.all()
