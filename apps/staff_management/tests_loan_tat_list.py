@@ -56,6 +56,16 @@ class LoanTatListTests(TestCase):
         text, _ = self.run_cmd("--code", "dsr1")
         self.assertIn("2 rows, average bank TAT 71.0 days", text)
 
+    def test_email_sends_the_file(self):
+        from django.core import mail
+        text, _ = self.run_cmd("--code", "dsr1", "--email", "a@example.com", "--email", "b@example.com")
+        self.assertIn("Mailed to a@example.com, b@example.com", text)
+        self.assertEqual(len(mail.outbox), 1)
+        sent = mail.outbox[0]
+        self.assertEqual(sent.to, ["a@example.com", "b@example.com"])
+        self.assertEqual(sent.attachments[0][0], "x.xlsx")
+        self.assertIn("71.0 days", sent.body)
+
     def test_no_rows_says_to_use_the_branch(self):
         with self.assertRaisesMessage(CommandError, "--branch"):
             self.run_cmd("--code", "NOBODY")

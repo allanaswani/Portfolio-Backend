@@ -11,6 +11,10 @@ an Excel file to send to whoever has to clear them.
     python manage.py loan_tat_list --branch 500
     python manage.py loan_tat_list --bank
     python manage.py loan_tat_list --branch 500 --year 2026 --out /tmp/x.xlsx
+    python manage.py loan_tat_list --code VJK1459 --email <your work address>
+
+--email sends the Excel file to that address (repeat it for more), so the
+file never has to be copied off the server.
 
 Reads only; changes nothing.
 """
@@ -47,6 +51,8 @@ class Command(BaseCommand):
         parser.add_argument("--show", type=int, default=30,
                             help="rows printed on screen (all go to the file)")
         parser.add_argument("--out", help="Excel file to write")
+        parser.add_argument("--email", action="append", default=[],
+                            help="mail the Excel file to this address (repeatable)")
 
     def handle(self, *args, **o):
         from django.db import connection
@@ -99,6 +105,28 @@ class Command(BaseCommand):
         self._write(out, rows, label, o["year"], mean)
         w("")
         w(f"All {len(rows)} rows written to {out}")
+        to = [a.strip() for a in o["email"] if a and a.strip()]
+        if to:
+            self._mail(to, out, label, o["year"], len(rows), mean, over, o["sla"])
+            w(f"Mailed to {', '.join(to)}")
+
+    def _mail(self, to, path, label, year, count, mean, over, sla):
+        import os
+
+        from django.conf import settings
+        from django.core.mail import EmailMessage
+
+        msg = EmailMessage(
+            subject=f"TAT (Loan) - {label}, {year}",
+            body=(f"{label}, {year}: {count} applications, average bank TAT "
+                  f"{mean:.1f} days; {over} over {sla} days.\n\n"
+                  f"The attached file lists every application, worst first."),
+            from_email=settings.DEFAULT_FROM_EMAIL, to=to)
+        with open(path, "rb") as fh:
+            msg.attach(os.path.basename(path), fh.read(),
+                       "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        # A send that failed must say so, not print "Mailed".
+        msg.send(fail_silently=False)
 
     def _write(self, path, rows, label, year, mean):
         from openpyxl import Workbook

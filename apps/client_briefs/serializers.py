@@ -18,6 +18,23 @@ class ClientBriefSerializer(serializers.ModelSerializer):
             return full or obj.rm.username
         return None
 
+    def validate_status(self, value):
+        """Only Administration (Director Review) signs a brief, or unsigns one.
+
+        QA RM-CB-021/024 (Dec 2026): the RM's own form could set Signed and
+        the server accepted it. An RM may still save a signed brief as long as
+        the status itself is left alone."""
+        from core.permissions import may_change_administration
+
+        current = getattr(self.instance, "status", ClientBrief.STATUS_DRAFT)
+        touches_signed = ClientBrief.STATUS_SIGNED in (value, current) and value != current
+        request = self.context.get("request")
+        user = getattr(request, "user", None)
+        if touches_signed and not may_change_administration(user):
+            raise serializers.ValidationError(
+                "A brief is signed on Administration > Client Briefs (Director Review).")
+        return value
+
     def validate_opportunities(self, value):
         """Opportunities must be a list of {title, body} objects."""
         if value in (None, ""):

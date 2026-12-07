@@ -105,6 +105,31 @@ class ClientBriefTests(APITestCase):
             pk = ClientBrief.objects.get(client_name="A").pk
             self.assertEqual(self.client.get(f"/client_briefs/briefs/{pk}/download/").status_code, 200, group)
 
+    def test_only_director_review_signs(self):
+        """QA RM-CB-021/024: an RM cannot sign (or unsign) their own brief;
+        staff_mgt on Director Review can, and the RM can still edit it after."""
+        from django.contrib.auth.models import Group
+        self.assertEqual(self.client.post("/client_briefs/briefs/", self._payload(status="signed"),
+                                          format="json").status_code, 400)
+        pk = self.client.post("/client_briefs/briefs/", self._payload(), format="json").json()["id"]
+        url = f"/client_briefs/briefs/{pk}/"
+        self.assertEqual(self.client.patch(url, {"status": "submitted"}, format="json").status_code, 200)
+        refused = self.client.patch(url, {"status": "signed"}, format="json")
+        self.assertEqual(refused.status_code, 400)
+        self.assertIn("Director Review", str(refused.json()))
+        self.assertEqual(ClientBrief.objects.get(pk=pk).status, "submitted")
+
+        director = User.objects.create_user(username="director")
+        director.groups.add(Group.objects.get_or_create(name="staff_mgt")[0])
+        self.client.force_authenticate(director)
+        self.assertEqual(self.client.patch(url, {"status": "signed"}, format="json").status_code, 200)
+
+        self.client.force_authenticate(self.user)
+        self.assertEqual(self.client.patch(url, {"status": "draft"}, format="json").status_code, 400)
+        kept = self.client.patch(url, {"status": "signed", "budget_note": "Updated."}, format="json")
+        self.assertEqual(kept.status_code, 200, kept.content)
+        self.assertEqual(ClientBrief.objects.get(pk=pk).status, "signed")
+
     def test_invalid_opportunities_rejected(self):
         res = self.client.post(
             "/client_briefs/briefs/",
