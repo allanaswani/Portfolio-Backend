@@ -80,6 +80,31 @@ class ClientBriefTests(APITestCase):
         res = self.client.get("/client_briefs/briefs/")
         self.assertIn(res.status_code, (401, 403))
 
+    def test_an_rm_sees_and_downloads_only_their_own_briefs(self):
+        """QA DT-006: another RM's brief must not be listed, opened or downloaded."""
+        theirs = ClientBrief.objects.create(rm=User.objects.create_user(username="rm2"),
+                                            client_name="SOMEONE ELSE'S CLIENT", prepared_by="SAMUEL CHEGE")
+        mine = self.client.post("/client_briefs/briefs/", self._payload(), format="json").json()["id"]
+        listed = [b["id"] for b in self.client.get("/client_briefs/briefs/").json()["results"]]
+        self.assertEqual(listed, [mine])
+        self.assertEqual(self.client.get(f"/client_briefs/briefs/?rm={theirs.rm_id}").json()["count"], 0)
+        self.assertEqual(self.client.get(f"/client_briefs/briefs/{theirs.pk}/").status_code, 404)
+        self.assertEqual(self.client.get(f"/client_briefs/briefs/{theirs.pk}/download/").status_code, 404)
+        self.assertEqual(self.client.patch(f"/client_briefs/briefs/{theirs.pk}/", {"status": "signed"},
+                                           format="json").status_code, 404)
+
+    def test_administration_sees_every_brief(self):
+        from django.contrib.auth.models import Group
+        ClientBrief.objects.create(rm=User.objects.create_user(username="rm2"), client_name="A")
+        ClientBrief.objects.create(rm=self.user, client_name="B")
+        for group in ("staff_mgt", "admin_viewer"):
+            boss = User.objects.create_user(username="boss_" + group)
+            boss.groups.add(Group.objects.get_or_create(name=group)[0])
+            self.client.force_authenticate(boss)
+            self.assertEqual(self.client.get("/client_briefs/briefs/").json()["count"], 2, group)
+            pk = ClientBrief.objects.get(client_name="A").pk
+            self.assertEqual(self.client.get(f"/client_briefs/briefs/{pk}/download/").status_code, 200, group)
+
     def test_invalid_opportunities_rejected(self):
         res = self.client.post(
             "/client_briefs/briefs/",

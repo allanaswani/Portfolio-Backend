@@ -21,7 +21,7 @@ from rest_framework.views import APIView
 from core.pagination import StandardPagination
 from .models import ClientBrief
 from .serializers import ClientBriefSerializer
-from core.permissions import OwnRecordOrAdministration
+from core.permissions import OwnRecordOrAdministration, is_admin_viewer, may_change_administration
 
 DjangoFilterBackend = django_filters.rest_framework.DjangoFilterBackend
 TAG = ["Client Briefs"]
@@ -146,6 +146,18 @@ def build_brief_docx(brief):
 
 # ── CRUD ─────────────────────────────────────────────────────────────────────
 
+def visible_briefs(user):
+    """The briefs ``user`` may see. Administration (the /management Client Briefs
+    screen: staff_mgt, the read-only admin_viewer, superusers) sees every brief;
+    anyone else only the briefs they prepared. QA defect DT-006 (Dec 2026): an RM
+    session listed another RM's brief, and any brief's memo could be downloaded
+    by its number."""
+    qs = ClientBrief.objects.select_related("rm")
+    if may_change_administration(user) or is_admin_viewer(user):
+        return qs.all()
+    return qs.filter(rm_id=user.id)
+
+
 @extend_schema(tags=TAG)
 class ClientBriefListCreateView(generics.ListCreateAPIView):
     permission_classes = [IsAuthenticated]
@@ -153,7 +165,10 @@ class ClientBriefListCreateView(generics.ListCreateAPIView):
     pagination_class = StandardPagination
     filter_backends = [DjangoFilterBackend]
     filterset_fields = ["status", "rm", "client_name"]
-    queryset = ClientBrief.objects.select_related("rm").all()
+    queryset = ClientBrief.objects.none()
+
+    def get_queryset(self):
+        return visible_briefs(self.request.user)
 
     def perform_create(self, serializer):
         user = self.request.user
@@ -168,7 +183,10 @@ class ClientBriefDetailView(generics.RetrieveUpdateDestroyAPIView):
     permission_classes = [OwnRecordOrAdministration]
     owner_field = "rm"
     serializer_class = ClientBriefSerializer
-    queryset = ClientBrief.objects.select_related("rm").all()
+    queryset = ClientBrief.objects.none()
+
+    def get_queryset(self):
+        return visible_briefs(self.request.user)
 
 
 @extend_schema(tags=TAG, responses={(200, DOCX_CONTENT_TYPE): bytes})
@@ -178,7 +196,7 @@ class ClientBriefDownloadView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request, pk):
-        brief = generics.get_object_or_404(ClientBrief, pk=pk)
+        brief = generics.get_object_or_404(visible_briefs(request.user), pk=pk)
         buf = build_brief_docx(brief)
         safe_name = brief.client_name.strip() or "CLIENT"
         filename = f"{safe_name} CLIENT BRIEF.docx"
