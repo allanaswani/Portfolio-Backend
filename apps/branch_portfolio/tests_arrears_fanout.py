@@ -191,11 +191,13 @@ class ArrearsFanOutTests(TestCase):
         self.assertEqual(int(s["total_outstanding_loan_amount"]), 2000)
 
     def test_officer_is_the_collections_desk_book(self):
-        """Officer = core banking's delay_officer named by the app user who works
-        that code; where core banking left it blank, the desk's own allocation."""
+        """Officer = core banking's delay_officer named from bank_employee; where core
+        banking left it blank, the desk's own allocation. Never an app user whose
+        profile happens to carry the same code (Dec 2026: an analyst's login showed
+        as the collections officer on loans they have nothing to do with)."""
         from django.contrib.auth.models import User
         from apps.hf_collections.models import CollectionAllocation
-        u = User.objects.create(username="jk", first_name="John", last_name="Kamau")
+        u = User.objects.create(username="analyst", first_name="Not", last_name="Officer")
         u.profile.sales_code = "e1"
         u.profile.save()
         with connection.cursor() as cur:
@@ -204,6 +206,6 @@ class ArrearsFanOutTests(TestCase):
                                             collection_officer_name="Mary Wanjiku")
         rows = {r["cust_id"]: r for r in
                 LoansArrearsAccountsListManager().accounts_in_arrears_by_rm_code("3914")}
-        self.assertEqual(rows[1]["delay_officer_name"], "John Kamau")
+        self.assertEqual(rows[1]["delay_officer_name"], "Jane Doe")
         self.assertEqual(rows[2]["delay_officer"], "C77")
         self.assertEqual(rows[2]["delay_officer_name"], "Mary Wanjiku")

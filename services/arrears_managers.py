@@ -1238,12 +1238,6 @@ class LoansArrearsAccountsListManager(models.Manager):
                     COALESCE(
                         CASE WHEN NULLIF(TRIM(lns.delay_officer), '') IS NULL
                              THEN NULLIF(TRIM(ca.collection_officer_name), '') END,
-                        (SELECT NULLIF(TRIM(COALESCE(u.first_name, '') || ' ' || COALESCE(u.last_name, '')), '')
-                         FROM portfolio_profile p JOIN auth_user u ON u.id = p.user_id
-                         WHERE LOWER(TRIM(p.sales_code)) = LOWER(COALESCE(NULLIF(TRIM(lns.delay_officer), ''),
-                                                                          TRIM(ca.collection_officer_code)))
-                         ORDER BY u.is_active DESC, u.last_login DESC NULLS LAST
-                         LIMIT 1),
                         (SELECT NULLIF(TRIM(e.full_name), '') FROM bank_employee e
                          WHERE TRIM(e.bank_id) = TRIM(lns.delay_officer)
                          ORDER BY e.ctid DESC LIMIT 1),
@@ -1375,12 +1369,6 @@ class LoansArrearsAccountsListManager(models.Manager):
                     COALESCE(
                         CASE WHEN NULLIF(TRIM(lns.delay_officer), '') IS NULL
                              THEN NULLIF(TRIM(ca.collection_officer_name), '') END,
-                        (SELECT NULLIF(TRIM(COALESCE(u.first_name, '') || ' ' || COALESCE(u.last_name, '')), '')
-                         FROM portfolio_profile p JOIN auth_user u ON u.id = p.user_id
-                         WHERE LOWER(TRIM(p.sales_code)) = LOWER(COALESCE(NULLIF(TRIM(lns.delay_officer), ''),
-                                                                          TRIM(ca.collection_officer_code)))
-                         ORDER BY u.is_active DESC, u.last_login DESC NULLS LAST
-                         LIMIT 1),
                         (SELECT NULLIF(TRIM(e.full_name), '') FROM bank_employee e
                          WHERE TRIM(e.bank_id) = TRIM(lns.delay_officer)
                          ORDER BY e.ctid DESC LIMIT 1),
@@ -1513,12 +1501,6 @@ class LoansArrearsAccountsListManager(models.Manager):
                     COALESCE(
                         CASE WHEN NULLIF(TRIM(lns.delay_officer), '') IS NULL
                              THEN NULLIF(TRIM(ca.collection_officer_name), '') END,
-                        (SELECT NULLIF(TRIM(COALESCE(u.first_name, '') || ' ' || COALESCE(u.last_name, '')), '')
-                         FROM portfolio_profile p JOIN auth_user u ON u.id = p.user_id
-                         WHERE LOWER(TRIM(p.sales_code)) = LOWER(COALESCE(NULLIF(TRIM(lns.delay_officer), ''),
-                                                                          TRIM(ca.collection_officer_code)))
-                         ORDER BY u.is_active DESC, u.last_login DESC NULLS LAST
-                         LIMIT 1),
                         (SELECT NULLIF(TRIM(e.full_name), '') FROM bank_employee e
                          WHERE TRIM(e.bank_id) = TRIM(lns.delay_officer)
                          ORDER BY e.ctid DESC LIMIT 1),
@@ -1652,12 +1634,6 @@ class LoansArrearsAccountsListManager(models.Manager):
                     COALESCE(
                         CASE WHEN NULLIF(TRIM(lns.delay_officer), '') IS NULL
                              THEN NULLIF(TRIM(ca.collection_officer_name), '') END,
-                        (SELECT NULLIF(TRIM(COALESCE(u.first_name, '') || ' ' || COALESCE(u.last_name, '')), '')
-                         FROM portfolio_profile p JOIN auth_user u ON u.id = p.user_id
-                         WHERE LOWER(TRIM(p.sales_code)) = LOWER(COALESCE(NULLIF(TRIM(lns.delay_officer), ''),
-                                                                          TRIM(ca.collection_officer_code)))
-                         ORDER BY u.is_active DESC, u.last_login DESC NULLS LAST
-                         LIMIT 1),
                         (SELECT NULLIF(TRIM(e.full_name), '') FROM bank_employee e
                          WHERE TRIM(e.bank_id) = TRIM(lns.delay_officer)
                          ORDER BY e.ctid DESC LIMIT 1),
