@@ -342,6 +342,47 @@ class HfdiTests(TestCase):
         self.assertEqual(rule[3], frozenset({k[ann], k[bob], k[cat]}))
         self.assertIn("reproduces 3 of 4 people", "\n".join(tries))
 
+    def test_employed_follows_exit_dates_and_hrs_latest_listing(self):
+        """An exit date means exited even if the record says active; HR's
+        latest listing decides the rest; a later listing outranks an old
+        exit (rehired)."""
+        from apps.hfdi.roster import Roster
+
+        r = Roster.__new__(Roster)
+        r.today = datetime.date(2026, 12, 8)
+        r.hr = {1: (False, None), 2: (False, None), 3: (True, datetime.date(2025, 3, 1)),
+                4: (False, None)}
+        r.listing_date, r.listed = datetime.date(2026, 11, 20), {1, 3, 5}
+        self.assertEqual(r.status(1)[0], True)                                # listed
+        self.assertEqual(r.status(2)[:2], (False, "not on HR's listing of 20 Nov 2026"))
+        self.assertEqual(r.status(3)[0], True)                                # rehired after 2025 exit
+        self.assertEqual(r.status(1, datetime.date(2026, 11, 30))[:2],
+                         (False, "exit date 30 Nov 2026"))                    # left after the listing
+        self.assertEqual(r.status(5)[0], True)                                # new, not on roster yet
+        self.assertIsNone(r.status(9)[0])                                     # HR never had
+        r.listing_date, r.listed = None, set()
+        self.assertEqual(r.status(4)[0], True)                                # roster, no exit
+        self.assertEqual(r.status(3)[0], False)                               # HR exit date
+
+    def test_the_employee_upload_keeps_hrs_listing_as_the_snapshot(self):
+        import pandas as pd
+
+        from .employee_master_views import _listing_date, listing_snapshot_rows
+
+        titled = pd.DataFrame([["Date : 20-Nov-2026", None, None],
+                               [None, None, None],
+                               ["Employee Code", "Employee Name", "Date Hired"],
+                               [4122.0, "Linda Makena", pd.Timestamp("2024-02-01")],
+                               [4122.0, "Linda Makena", pd.Timestamp("2024-02-01")],
+                               [None, None, None]],
+                              columns=["Printed By : x", "u1", "u2"])
+        self.assertEqual(_listing_date(titled), datetime.date(2026, 11, 20))
+        body = pd.DataFrame([[4122.0, "Linda Makena", pd.Timestamp("2024-02-01"), float("nan")]],
+                            columns=["Employee Code", "Employee Name", "Date Hired", "Email"])
+        self.assertEqual(listing_snapshot_rows(body),
+                         [{"pf_number": 4122, "name": "Linda Makena",
+                           "date_hired": datetime.date(2024, 2, 1), "email": ""}])
+
     def test_code_map_does_not_trust_the_active_flag(self):
         from unittest import mock
 

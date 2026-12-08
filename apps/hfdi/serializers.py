@@ -75,45 +75,37 @@ class HfdiTargetsSerializer(serializers.ModelSerializer):
         fields = "__all__"
 
 
-def hr_roster():
-    """{PF: exit} off HR's employee_table - the bank's own roster. The
-    hfdi_employee_data "active" flag is not kept up to date (only the exits
-    sheet of an HR upload ever clears it), so who is still employed is read
-    from HR instead."""
-    from django.db import connection
-
-    out = {}
-    with connection.cursor() as cur:
-        cur.execute("SELECT FLOOR(staff_id::numeric)::bigint, exit FROM employee_table "
-                    "WHERE staff_id IS NOT NULL")
-        for pf, gone in cur.fetchall():
-            # A PF on the roster twice: still employed if any row says so.
-            if out.get(pf) != 0:
-                out[pf] = gone
-    return out
-
-
 class HfdiEmployeeDataSerializer(serializers.ModelSerializer):
-    #: True still employed (HR exit = 0), False exited, None not on HR's
-    #: roster by PF - from employee_table, not the stale "active" column.
+    #: True still employed, False exited, None HR has never had the PF - from
+    #: exit dates and HR's latest listing (apps.hfdi.roster), not the stale
+    #: "active" column. hr_status says why.
     hr_active = serializers.SerializerMethodField()
+    hr_status = serializers.SerializerMethodField()
 
     class Meta:
         model = HfdiEmployeeData
         fields = "__all__"
 
-    def get_hr_active(self, obj):
+    def _status(self, obj):
         roster = self.context.get("_hr_roster")
         if roster is None:
+            from .roster import Roster
+
             try:
-                roster = hr_roster()
+                roster = Roster()
             except Exception:  # noqa: BLE001 - no HR table here: unknown
-                roster = {}
+                roster = False
             self.context["_hr_roster"] = roster
-        gone = roster.get(obj.staff_pf_number)
-        if gone is None:
-            return None
-        return int(gone) == 0
+        if not roster:
+            return None, "HR roster not available"
+        state, why, _when = roster.status(obj.staff_pf_number, obj.exit_date)
+        return state, why
+
+    def get_hr_active(self, obj):
+        return self._status(obj)[0]
+
+    def get_hr_status(self, obj):
+        return self._status(obj)[1]
 
 
 class HfdiEmployeeDataSalesRecordSerializer(serializers.ModelSerializer):

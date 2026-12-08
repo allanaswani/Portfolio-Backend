@@ -226,7 +226,7 @@ def _id_is_database_generated():
 
 # ── Reading the workbook ──────────────────────────────────────────────────────
 
-def read_sheets(upload):
+def read_sheets(upload, listing=None):
     """``{sheet_name: DataFrame}`` from an .xlsx/.xls workbook, or a lone .csv.
 
     A CSV has no sheets, so it is read as a single ``full_list`` — which is what
@@ -247,12 +247,66 @@ def read_sheets(upload):
     sheets = pd.read_excel(upload, sheet_name=None, engine=engine, dtype={"grade": "str"})
     out = {}
     for sheet, frame in sheets.items():
+        as_of = _listing_date(frame)
         frame = _listing_from_titled(frame)
         if _is_listing(frame):
             out[SHEET_FULL_LIST] = listing_to_full_list(frame)
+            # HR's current staff as at its date: kept as the listing snapshot
+            # too, which is what says who is still employed (apps.hfdi.roster).
+            if listing is not None:
+                listing["snapshot"] = (as_of, listing_snapshot_rows(frame))
         else:
             out[normalize_sheet_name(sheet)] = frame
     return out
+
+
+def _listing_date(frame):
+    """The "Date : 20-Nov-2026" Aruti prints above the heading → date, or
+    today when the file carries none (the listing is current staff)."""
+    from .hr_reports import _DATE, _date
+
+    cells = [str(c) for c in frame.columns]
+    for i in range(min(15, len(frame))):
+        cells += [str(v) for v in frame.iloc[i].tolist()]
+    for i, text in enumerate(cells):
+        if text.strip().lower().startswith("date"):
+            for probe in (text, cells[i + 1] if i + 1 < len(cells) else ""):
+                found = _DATE.search(probe)
+                if found and _date(found.group(1)):
+                    return _date(found.group(1))
+    return date.today()
+
+
+def listing_snapshot_rows(frame):
+    """The listing's rows in hr_employee_listing's columns (hr_reports.LISTING_KEEP)."""
+    from .hr_reports import LISTING_KEEP, _date
+    from .models import HrEmployeeListing
+
+    width = {f.name: f.max_length for f in HrEmployeeListing._meta.fields
+             if getattr(f, "max_length", None)}
+    cols = {}
+    for column in frame.columns:
+        key = LISTING_KEEP.get(" ".join(str(column).lower().split()))
+        if key:
+            cols[column] = key
+    rows, seen = [], set()
+    for record in frame[list(cols)].rename(columns=cols).to_dict("records"):
+        pf = canon_staff_id(record.get("pf_number"))
+        if pf is None or pf in seen:
+            continue
+        seen.add(pf)
+        row = {"pf_number": pf}
+        for key in set(cols.values()) - {"pf_number"}:
+            value = record.get(key)
+            if value is not None and not isinstance(value, str) and pd.isna(value):
+                value = None
+            if key in ("date_hired", "end_of_contract"):
+                row[key] = _date(value) if isinstance(value, str) else _as_date(value)
+            else:
+                text = "" if value is None else str(value).strip()
+                row[key] = text[:width.get(key, 200)]
+        rows.append(row)
+    return rows
 
 
 def _is_listing(frame):
@@ -511,8 +565,9 @@ class UploadAndProcessEmployeeData(APIView):
                 {"error": "File must be an .xlsx workbook (or a single-sheet .csv)."},
                 status=status.HTTP_400_BAD_REQUEST)
 
+        held = {}   # read_sheets puts HR's listing snapshot here, if the file is one
         try:
-            sheets = read_sheets(upload)
+            sheets = read_sheets(upload, held)
         except Exception as exc:  # noqa: BLE001 — surface the parse failure
             return Response({"error": f"Could not read the file: {exc}"},
                             status=status.HTTP_400_BAD_REQUEST)
@@ -550,6 +605,17 @@ class UploadAndProcessEmployeeData(APIView):
 
         hfdi = self._sync_hfdi(cleaned)
         missing = self._active_but_not_on_file(cleaned.get(SHEET_FULL_LIST, []), alias)
+        listing = None
+        snap = held.get("snapshot")
+        if snap and snap[1]:
+            from .hr_reports import LISTING, replace_snapshot
+
+            try:
+                listing = {"as_of": snap[0].isoformat(),
+                           "rows": replace_snapshot(LISTING, snap[0], snap[1])}
+            except Exception as exc:  # noqa: BLE001 - the roster load stands
+                error_count += 1
+                errors.append({"sheet": "hr listing snapshot", "error": str(exc)[:300]})
 
         return Response(
             {
@@ -561,6 +627,7 @@ class UploadAndProcessEmployeeData(APIView):
                 "not_found": not_found,
                 "active_not_on_file": missing,
                 "hfdi": hfdi,
+                "hr_listing": listing,
                 "errors": errors[:50],
                 "error_count": error_count,
             },
