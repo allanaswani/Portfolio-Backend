@@ -174,6 +174,223 @@ def _by_pf(fn):
     return fn
 
 
+def _by_name(fn):
+    """Keyed on the person's name words (the CRM reports carry staff_name)."""
+    fn.by_name = True
+    return fn
+
+
+def _level(fn):
+    """A rate, average or share: the month's figure is the source's own, not
+    the desk's figure plus a change. Proven on the desk's month directly."""
+    fn.level = True
+    return fn
+
+
+def _name_key(name):
+    from .live_scorecard import name_tokens
+
+    return frozenset(name_tokens(name))
+
+
+def _month_ends(year):
+    import calendar
+
+    return [datetime.date(year, m, calendar.monthrange(year, m)[1]) for m in range(1, 13)]
+
+
+# ── AHB (affordable housing) sales: afh_applications.py ──────────────────────
+
+def afh_applications(year):
+    """The AFH Applications report's count per seller, by month: one row per
+    applicant (latest timestamp, then highest deposit), this year, cancelled
+    and declined left out (live_scorecard._afh_counted_applications, ported
+    from the report), credited on lower(afh_name) = lower(assisted_by) to the
+    afh_seller_mapping row's staff_id - the PF, the Master's staff_id."""
+    from apps.hfdi.models import AFHSellerMapping
+
+    from .live_scorecard import _afh_counted_applications
+
+    owners = {}
+    for staff_id, afh_name in AFHSellerMapping.objects.values_list("staff_id", "afh_name"):
+        sid = str(staff_id or "").strip()
+        sid = sid[:-2] if sid.endswith(".0") else sid
+        if sid and afh_name:
+            owners.setdefault(str(afh_name).strip().lower(), set()).add(sid.upper())
+    rows = []
+    for by, _price, when in _afh_counted_applications(year, with_dates=True):
+        for sid in owners.get(by.strip(), ()):
+            rows.append((sid, when, 1))
+    return _monthly(rows)
+
+
+# ── CRM leads: crm_customers_daily_report.py / followups_tat_report.py ───────
+
+def _leads_by_staff(year):
+    """hfdi_crm_leads_data, as crm_customers_daily_report counts leads: one
+    per row, dated date_authored → {name key: {in_id: date}} for this year."""
+    out = {}
+    for in_id, staff, when in _rows(
+            f"SELECT in_id, staff_name, {_DATE.format(c='date_authored')} "
+            f"FROM hfdi_crm_leads_data", []):
+        if isinstance(when, datetime.date) and when.year == year and staff:
+            out.setdefault(_name_key(staff), {})[in_id] = when
+    return out
+
+
+def own_leads(year):
+    """Leads generated: CRM leads by staff_name, month of date_authored."""
+    return {k: _monthly_one(v.values()) for k, v in _leads_by_staff(year).items()}
+
+
+def _monthly_one(dates):
+    months = [0.0] * 12
+    for d in dates:
+        for m in range(d.month, 13):
+            months[m - 1] += 1
+    return months
+
+
+def leads_conversion(year):
+    """The CRM daily report's conversion (clients ÷ leads, both year to date:
+    clients by client_creation_date, leads by date_authored), per staff - a
+    client credited to the staff_name of the lead it came from (lead_id ->
+    in_id). The report states the rate for the bank only; per staff is the
+    same ratio, so it is a candidate that must reproduce the desk's figure."""
+    leads = _leads_by_staff(year)
+    owner = {in_id: k for k, ids in leads.items() for in_id in ids}
+    clients = {}
+    for lead_id, when in _rows(
+            f"SELECT lead_id, {_DATE.format(c='client_creation_date')} "
+            f"FROM hfdi_crm_project_clients_data", []):
+        k = owner.get(lead_id)
+        if k is not None and isinstance(when, datetime.date) and when.year == year:
+            clients.setdefault(k, []).append(when)
+    out = {}
+    for k, ids in leads.items():
+        lead_ytd = _monthly_one(ids.values())
+        won = _monthly_one(clients.get(k, []))
+        out[k] = [(w / n) if n else None for w, n in zip(won, lead_ytd)]
+    return out
+
+
+_FOLLOWUPS_MEMO = {}
+
+
+def _followups(year):
+    """The follow-up figures, worked out once per five minutes: the follow-ups
+    line and the four TAT readers all read them."""
+    import time
+
+    hit = _FOLLOWUPS_MEMO.get(year)
+    if hit and time.monotonic() - hit[0] < 300:
+        return hit[1]
+    value = _followups_fresh(year)
+    _FOLLOWUPS_MEMO[year] = (time.monotonic(), value)
+    return value
+
+
+def _followups_fresh(year):
+    """followups_tat_report.py steps 2-6 over
+    hfdi_weighted_dashboard_leads_followup_data → {name key: {month: {...}}}
+    with the report's per-staff-month figures: followups (fp_id count),
+    avg_tat_hrs (mean gap since the lead's previous follow-up, the first 0),
+    avg_tat_first (mean over each lead's first two follow-ups of the time
+    since the lead's first). The month is the LEAD's first follow-up month."""
+    rows = _rows("SELECT lead_id, fp_id, staff_name, date_authored::text "
+                 "FROM hfdi_weighted_dashboard_leads_followup_data", [])
+    by_lead = {}
+    for lead, fp, staff, when in rows:
+        at = None
+        if when:
+            try:
+                at = datetime.datetime.fromisoformat(str(when).strip()[:19])
+            except ValueError:
+                at = None
+        by_lead.setdefault(lead, []).append((at, fp, staff))
+    acc = {}
+    for lead, items in by_lead.items():
+        dated = sorted((x for x in items if x[0] is not None), key=lambda x: x[0])
+        if not dated:
+            continue
+        first = dated[0][0]
+        if first.year != year:
+            continue
+        m = first.month
+        prev = None
+        for rank, (at, fp, staff) in enumerate(dated, start=1):
+            gap = ((at - prev).total_seconds() / 3600) if prev else 0.0
+            prev = at
+            s = acc.setdefault(_name_key(staff), {}).setdefault(
+                m, {"followups": 0, "tat": [], "first": []})
+            if fp is not None:
+                s["followups"] += 1
+            s["tat"].append(gap)
+            if rank <= 2:
+                s["first"].append((at - first).total_seconds() / 3600)
+        for at, fp, staff in items:          # undated rows: counted, no gap
+            if at is None:
+                s = acc.setdefault(_name_key(staff), {}).setdefault(
+                    m, {"followups": 0, "tat": [], "first": []})
+                if fp is not None:
+                    s["followups"] += 1
+                s["tat"].append(0.0)
+    return acc
+
+
+def leads_followups(year):
+    """Number of follow-ups, year to date (followups_tat_report summary)."""
+    out = {}
+    for k, months in _followups(year).items():
+        series = [0.0] * 12
+        for m, s in months.items():
+            for i in range(m, 13):
+                series[i - 1] += s["followups"]
+        out[k] = series
+    return out
+
+
+def _tat_series(field, ytd):
+    def fn(year):
+        out = {}
+        for k, months in _followups(year).items():
+            series = []
+            for m in range(1, 13):
+                pool = [v for mm, s in months.items() if (mm <= m if ytd else mm == m)
+                        for v in s[field]]
+                series.append(sum(pool) / len(pool) if pool else None)
+            out[k] = series
+        return out
+    return fn
+
+
+# ── People and Culture: HR's training return and Aruti's leave report ────────
+
+def training_hours(year):
+    """Training hours by PF, from the training return (training.ytd_hours'
+    rows), by the month they were earned."""
+    from .models import ScTrainingReturn
+
+    return _monthly([(str(pf).strip(), month, hours) for pf, month, hours in
+                     ScTrainingReturn.objects.filter(month__year=year)
+                     .exclude(staff_pf="").values_list("staff_pf", "month", "hours")])
+
+
+def leave_share(year):
+    """Leave cleared (taken ÷ available, hr_reports.leave_cleared) at each
+    month end, by PF, for the people on hfdi_employee_data."""
+    from .hr_reports import leave_cleared
+
+    pfs = {str(p).strip().replace(".0", "") for (p,) in _rows(
+        "SELECT staff_pf_number FROM hfdi_employee_data", []) if p is not None}
+    ends = _month_ends(year)
+    out = {}
+    for pf in pfs:
+        if pf.isdigit():
+            out[pf] = [leave_cleared(pf, end)[0] for end in ends]
+    return out
+
+
 CANDIDATES = {
     "own_project_sales": [("own project units in the year's pipeline (seller summary report)",
                            _by_pf(lambda y: project_sales(y, True)))],
@@ -197,25 +414,54 @@ CANDIDATES = {
     "mortgage_sale": [
         ("approved loans (group synergies report)", lambda y: _loans(y, "count")),
         ("approved amount (group synergies report)", lambda y: _loans(y, "amount"))],
+    "afh_applications": [("affordable-housing applications (AFH Applications report)",
+                          _by_pf(afh_applications))],
+    "own_leads": [("CRM leads by staff (CRM customers daily report)", _by_name(own_leads))],
+    "leads_followups": [("follow-ups by staff (follow-ups TAT report)",
+                         _by_name(leads_followups))],
+    "tat": [
+        ("average hours to first follow-up, the month (follow-ups TAT report)",
+         _level(_by_name(_tat_series("first", ytd=False)))),
+        ("average hours to first follow-up, year to date (follow-ups TAT report)",
+         _level(_by_name(_tat_series("first", ytd=True)))),
+        ("average hours between follow-ups, the month (follow-ups TAT report)",
+         _level(_by_name(_tat_series("tat", ytd=False)))),
+        ("average hours between follow-ups, year to date (follow-ups TAT report)",
+         _level(_by_name(_tat_series("tat", ytd=True))))],
+    "leads_conversion": [("clients ÷ leads, year to date (CRM customers daily report)",
+                          _level(_by_name(leads_conversion)))],
+    "training": [("training hours (HR training return)", _by_pf(training_hours))],
+    "leave_mgt": [("leave cleared (Aruti leave report)", _level(_by_pf(leave_share)))],
 }
 
 
 # ── people ─────────────────────────────────────────────────────────────────
 
 def code_map():
-    """{frozenset(name words): SALES CODE} off hfdi_employee_data, only for
-    names exactly one active row carries."""
+    """{frozenset(name words): SALES CODE} off hfdi_employee_data.
+
+    Every row counts, active or not: the business says the table's "active"
+    flag is wrong (Dec 2026), and the Master's own staff_list already decides
+    who has a card. Only where one name carries several codes is the flag
+    used, to pick the active one; a name still carrying several is left out
+    rather than guessed."""
     from .live_scorecard import name_tokens
 
     seen = {}
     for code, name, active in _rows(
             "SELECT sales_code, staff_name, active FROM hfdi_employee_data", []):
-        if str(active).strip().lower() not in ("1", "true", "yes", "y"):
-            continue
         key = frozenset(name_tokens(name))
         if key and code:
-            seen.setdefault(key, set()).add(str(code).strip().upper())
-    return {k: next(iter(v)) for k, v in seen.items() if len(v) == 1}
+            on = str(active).strip().lower() in ("1", "true", "yes", "y")
+            seen.setdefault(key, set()).add((str(code).strip().upper(), on))
+    out = {}
+    for k, v in seen.items():
+        codes = {c for c, _on in v}
+        if len(codes) > 1:
+            codes = {c for c, on in v if on}
+        if len(codes) == 1:
+            out[k] = next(iter(codes))
+    return out
 
 
 def hfdi_card_code(code):
@@ -268,6 +514,29 @@ def _num(v):
 
 # ── proof and the live card ────────────────────────────────────────────────
 
+def reader_flags(fn):
+    """How a reader is keyed and read, as plain data - the proof is cached,
+    and a reader (a lambda or closure) cannot be pickled."""
+    return {k: bool(getattr(fn, k, False)) for k in ("by_pf", "by_name", "level")}
+
+
+def _flag(fn_or_flags, name):
+    if isinstance(fn_or_flags, dict):
+        return fn_or_flags.get(name, False)
+    return getattr(fn_or_flags, name, False)
+
+
+def source_key(fn, holder, codes):
+    """The key a reader's figures are under for this person: the PF (the
+    Master's staff_id), the name words, or the hfdi_employee_data sales code.
+    ``fn``: the reader or its :func:`reader_flags`."""
+    if _flag(fn, "by_pf"):
+        return holder.sales_code
+    if _flag(fn, "by_name"):
+        return _name_key(holder.name) or None
+    return codes.get(_name_key(holder.name))
+
+
 def proof(book, actuals, year):
     """{sheet: (label, monthly-source) or None, "_detail": {sheet: why}} -
     the rule each sheet runs on, chosen on the desk's own change."""
@@ -285,41 +554,56 @@ def proof(book, actuals, year):
         pairs = []
         for h in people:
             r = _person_rows(grid, h, first)
-            code = codes.get(frozenset(name_tokens(h.name)))
             if r is None or not run or run < 2:
                 continue
             row = grid[r]
             now = row[first + run - 1] if len(row) > first + run - 1 else None
             before = row[first + run - 2] if len(row) > first + run - 2 else None
             if _num(now):
-                # (sales code, PF = the Master's staff_id, Oct, Sep)
-                pairs.append((code, h.sales_code, float(now),
-                              float(before) if _num(before) else 0.0))
+                pairs.append((h, float(now), float(before) if _num(before) else 0.0))
         if not pairs:
             chosen[sheet], detail[sheet] = None, "nobody on it with a figure"
             continue
         chosen[sheet] = None
         for label, fn in candidates:
-            by_pf = getattr(fn, "by_pf", False)
+            level = getattr(fn, "level", False)
             try:
                 src = fn(year)
             except Exception as exc:  # noqa: BLE001 - the next rule
                 detail[sheet] = f"{label}: not read ({type(exc).__name__})"
                 continue
-            moved = [((pf if by_pf else c), now - before,
-                      (src.get(pf if by_pf else c) or [0] * 12)[run - 1]
-                      - (src.get(pf if by_pf else c) or [0] * 12)[run - 2], now)
-                     for c, pf, now, before in pairs if (pf if by_pf else c)]
+            moved = []
+            for h, now, before in pairs:
+                key = source_key(fn, h, codes)
+                if not key:
+                    continue
+                series = src.get(key)
+                shown = " ".join(sorted(key)) if isinstance(key, frozenset) else key
+                if level:
+                    # A rate or average: the desk's own month figure against
+                    # the source's (a person the source lacks reads None).
+                    got = series[run - 1] if series else None
+                    moved.append((shown, now, got, now))
+                else:
+                    series = series or [0] * 12
+                    moved.append((shown, now - before,
+                                  series[run - 1] - series[run - 2], now))
             if not moved:
-                detail[sheet] = f"{label}: nobody on it has a sales code"
+                detail[sheet] = f"{label}: nobody on it has a key the source carries"
                 continue
-            bad = [m for m in moved if abs(m[1] - m[2]) > max(0.5, abs(m[3]) * TOLERANCE)]
-            # Every person compared, for hfdi_live_check --detail: (code, the
-            # desk's change, the source's change, the desk's figure).
-            detail.setdefault("_rows", {})[f"{sheet} / {label}"] = moved
+            if level:
+                bad = [m for m in moved if m[2] is None
+                       or abs(m[1] - m[2]) > max(abs(m[1]) * TOLERANCE, 0.0005)]
+            else:
+                bad = [m for m in moved if abs(m[1] - m[2]) > max(0.5, abs(m[3]) * TOLERANCE)]
+            # Every person compared, for hfdi_live_check --detail: (key, the
+            # desk's change - or, for a rate, its figure - the source's, the
+            # desk's figure).
+            detail.setdefault("_rows", {})[f"{sheet} / {label}"] = [
+                (k, d, 0.0 if s is None else s, n) for k, d, s, n in moved]
             moving = sum(1 for m in moved if m[1] != 0)
             if not bad and moving:
-                chosen[sheet] = (label, src, by_pf)
+                chosen[sheet] = (label, src, reader_flags(fn))
                 detail[sheet] = (f"{label}: its change to {datetime.date(year, run, 1):%b} gives "
                                  f"the desk's for all {len(moved)} people ({moving} moved)")
                 break
@@ -327,6 +611,11 @@ def proof(book, actuals, year):
                              if bad else f"{label}: nobody's figure moved - nothing to prove on")
     chosen["_detail"] = detail
     return chosen
+
+
+def proof_cache_key(year, run):
+    # v4: rules carry their reader (name-keyed and rate readers, Dec 2026).
+    return f"hfdi_live_proof:v4:{year}:{run}"
 
 
 def live_hfdi_card(book, actuals, holder, as_at):
@@ -342,16 +631,16 @@ def live_hfdi_card(book, actuals, holder, as_at):
     run = wc.ib_run_month(book)
     if not run or month <= run:
         return None
-    key = f"hfdi_live_proof:v3:{year}:{run}"
+    key = proof_cache_key(year, run)
     found = cache.get(key)
     if found is None:
         found = proof(book, actuals, year)
         cache.set(key, found, 3600)
     first = wc.SPECS[wc.HFDI].template_first_month
     try:
-        code = code_map().get(frozenset(name_tokens(holder.name)))
-    except Exception:  # noqa: BLE001 - PF-keyed sheets still read; the card shows
-        code = None
+        codes = code_map()
+    except Exception:  # noqa: BLE001 - PF- and name-keyed sheets still read
+        codes = {}
     filled = {}
     for sheet, grid in actuals.items():
         rows = []
@@ -364,16 +653,24 @@ def live_hfdi_card(book, actuals, holder, as_at):
     for sheet, rule in found.items():
         if sheet.startswith("_") or not rule:
             continue
-        label, src, by_pf = rule
-        key = holder.sales_code if by_pf else code      # the PF is the staff_id
+        label, src, fn = rule
+        key = source_key(fn, holder, codes)
         if not key:
             continue
         grid = filled.get(sheet) or []
         r = _person_rows(grid, holder, first)
         if r is None or not _num(grid[r][first + run - 1]):
             continue
-        months = src.get(key) or [0.0] * 12
-        grid[r][first + month - 1] = grid[r][first + run - 1] + months[month - 1] - months[run - 1]
+        if _flag(fn, "level"):
+            # A rate or average is the source's own figure for the month.
+            value = (src.get(key) or [None] * 12)[month - 1]
+            if value is None:
+                continue
+            grid[r][first + month - 1] = value
+        else:
+            months = src.get(key) or [0.0] * 12
+            grid[r][first + month - 1] = (grid[r][first + run - 1]
+                                          + months[month - 1] - months[run - 1])
         live.append(f"{sheet} ({label})")
         live_sheets.append(sheet)
     card = wc.compute(book, filled, holder, month)

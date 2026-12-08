@@ -1422,7 +1422,7 @@ def _afh_branch_key(text):
     return re.sub(r"[^A-Z]", "", text.upper())
 
 
-def _afh_counted_applications(year, up_to=None):
+def _afh_counted_applications(year, up_to=None, with_dates=False):
     """Affordable-housing applications as the bank's AFH Applications report
     counts them (``hfcb_properties_reports/afh_applications.py``):
 
@@ -1454,7 +1454,12 @@ def _afh_counted_applications(year, up_to=None):
             continue
         if str(status or "").strip().lower() in AFH_NOT_SUBMITTED:
             continue
-        out.append((str(by or "").lower(), float(price or 0)))
+        if with_dates:
+            # (assisted_by, unit_price, the application's date) - the
+            # HFCB-Properties live card needs the month.
+            out.append((str(by or "").lower(), float(price or 0), ts.date()))
+        else:
+            out.append((str(by or "").lower(), float(price or 0)))
     return out
 
 

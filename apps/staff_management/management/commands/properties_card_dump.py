@@ -96,7 +96,6 @@ class Command(BaseCommand):
         for sheet, candidates in hfdi_live.CANDIDATES.items():
             grid = actuals.get(sheet) or []
             for label, fn in candidates:
-                by_pf = getattr(fn, "by_pf", False)
                 try:
                     src = fn(year)
                 except Exception as exc:  # noqa: BLE001
@@ -107,12 +106,14 @@ class Command(BaseCommand):
                     r = hfdi_live._person_rows(grid, h, first)
                     if r is None:
                         continue
-                    key = h.sales_code if by_pf else codes.get(frozenset(name_tokens(h.name)))
+                    key = hfdi_live.source_key(fn, h, codes)
                     desk = [grid[r][first + m] if len(grid[r]) > first + m else None
                             for m in range(run)]
-                    got = (src.get(key) or [0.0] * 12)[:run] if key else None
-                    gap = abs((desk[-1] if _num(desk[-1]) else 0) - (got[-1] if got else 0))
-                    rows.append((gap, h.name, key, desk, got))
+                    got = (src.get(key) or [None] * 12)[:run] if key else None
+                    last = got[-1] if got and _num(got[-1]) else 0
+                    gap = abs((desk[-1] if _num(desk[-1]) else 0) - last)
+                    shown = " ".join(sorted(key))[:10] if isinstance(key, frozenset) else key
+                    rows.append((gap, h.name, shown, desk, got))
                 rows.sort(key=lambda x: -x[0])
                 w(f"\n  {sheet} / {label}")
                 for _gap, name, key, desk, got in rows[:4]:

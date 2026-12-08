@@ -162,6 +162,91 @@ class HfdiTests(TestCase):
             card = hfdi_live.live_hfdi_card(book, actuals, holder, datetime.date(2026, 11, 30))
         self.assertEqual(card["perspectives"][0]["lines"][0]["ytd_actual"], 6.0)   # 5 + (6 - 5)
 
+    def test_a_rate_is_the_sources_own_figure_and_proven_on_the_desks(self):
+        """A rate/average line (TAT, conversion, leave): proven on the desk's
+        own October figure, and November is the source's November figure -
+        not the desk's plus a change. A source off by one is refused."""
+        from unittest import mock
+
+        from django.core.cache import cache
+
+        from . import hfdi_live
+
+        cache.clear()
+        self.addCleanup(cache.clear)
+        book = wc.read_hfdi(master())
+        actuals = wc.read_actuals(io.BytesIO(template()))
+        pat = hfdi_live._name_key("Pat Advisor")
+        off = hfdi_live._level(hfdi_live._by_name(lambda y: {pat: [None] * 9 + [4.0, 7.25, None]}))
+        right = hfdi_live._level(hfdi_live._by_name(lambda y: {pat: [None] * 9 + [5.0, 7.25, None]}))
+        holder = next(h for h in wc.holders(book) if h.sales_code == "101")
+        with mock.patch.object(hfdi_live, "CANDIDATES",
+                               {"own_leads": [("off", off), ("right", right)]}), \
+                mock.patch.object(hfdi_live, "code_map", return_value={}):
+            found = hfdi_live.proof(book, actuals, 2026)
+            self.assertEqual(found["own_leads"][0], "right")
+            card = hfdi_live.live_hfdi_card(book, actuals, holder, datetime.date(2026, 11, 30))
+        self.assertIn("own_leads (right)", card["coverage_note"])
+
+    def test_a_name_keyed_count_runs_on_the_desks_figure(self):
+        from unittest import mock
+
+        from django.core.cache import cache
+
+        from . import hfdi_live
+
+        cache.clear()
+        self.addCleanup(cache.clear)
+        book = wc.read_hfdi(master())
+        actuals = wc.read_actuals(io.BytesIO(template()))
+        pat = hfdi_live._name_key("advisor PAT")             # word order and case do not matter
+        src = hfdi_live._by_name(lambda y: {pat: [0] * 8 + [10, 10.5, 12, 12]})
+        with mock.patch.object(hfdi_live, "CANDIDATES", {"leads_followups": [("crm", src)]}), \
+                mock.patch.object(hfdi_live, "code_map", return_value={}):
+            found = hfdi_live.proof(book, actuals, 2026)
+        self.assertEqual(found["leads_followups"][0], "crm")   # +0.5, the desk's change
+
+    def test_followups_as_the_followups_tat_report_works_them(self):
+        """followups_tat_report steps 2-6: gaps since the lead's previous
+        follow-up (the first 0), each lead in its FIRST follow-up's month,
+        first-follow-up TAT over each lead's first two."""
+        from unittest import mock
+
+        from . import hfdi_live
+
+        hfdi_live._FOLLOWUPS_MEMO.clear()
+        self.addCleanup(hfdi_live._FOLLOWUPS_MEMO.clear)
+        rows = [(1, 11, "Pat Advisor", "2026-10-01 09:00:00"),
+                (1, 12, "Pat Advisor", "2026-10-01 21:00:00"),     # +12 h
+                (1, 13, "Pat Advisor", "2026-11-02 21:00:00"),     # +768 h, still October's lead
+                (2, 21, "Pat Advisor", "2026-11-01 00:00:00"),
+                (2, 22, "Pat Advisor", "2026-11-01 06:00:00")]     # +6 h
+        pat = hfdi_live._name_key("Pat Advisor")
+        with mock.patch.object(hfdi_live, "_rows", return_value=rows):
+            self.assertEqual(hfdi_live.leads_followups(2026)[pat][9:11], [3, 5])
+            month_tat = hfdi_live._tat_series("tat", ytd=False)(2026)[pat]
+            first_tat = hfdi_live._tat_series("first", ytd=False)(2026)[pat]
+            first_ytd = hfdi_live._tat_series("first", ytd=True)(2026)[pat]
+        self.assertEqual(month_tat[9], (0 + 12 + 768) / 3)
+        self.assertEqual(month_tat[10], 3.0)
+        self.assertEqual(first_tat[9], 6.0)                  # (0 + 12) / 2
+        self.assertEqual(first_ytd[10], (0 + 12 + 0 + 6) / 4)
+
+    def test_code_map_does_not_trust_the_active_flag(self):
+        from unittest import mock
+
+        from . import hfdi_live
+
+        pat = hfdi_live._name_key("Pat Advisor")
+        with mock.patch.object(hfdi_live, "_rows", return_value=[("PA1", "Pat Advisor", 0)]):
+            self.assertEqual(hfdi_live.code_map(), {pat: "PA1"})      # inactive still counts
+        with mock.patch.object(hfdi_live, "_rows",
+                               return_value=[("PA1", "Pat Advisor", 0), ("PA2", "Pat Advisor", 1)]):
+            self.assertEqual(hfdi_live.code_map(), {pat: "PA2"})      # two codes: the active one
+        with mock.patch.object(hfdi_live, "_rows",
+                               return_value=[("PA1", "Pat Advisor", 1), ("PA2", "Pat Advisor", 1)]):
+            self.assertEqual(hfdi_live.code_map(), {})                # still two: no guess
+
     def test_partial_insurance_codes_as_the_report_resolves_them(self):
         from . import hfdi_live
 
