@@ -314,6 +314,34 @@ class HfdiTests(TestCase):
         self.assertEqual([hfdi_live.role_group(H(r)) for r in
                           ("Property Advisor", "Team Leader", "Sales Manager")], ["pa", "tl", "sm"])
 
+    def test_one_person_off_no_longer_keeps_the_rest_on_the_desks_figure(self):
+        """Proven per person: the best rule goes live for the people it
+        reproduces - by the desk's change, or by its year to date where the
+        desk's previous month was off - and nobody else."""
+        from . import hfdi_live
+
+        class H:
+            def __init__(self, name):
+                self.name, self.role, self.sales_code = name, "Property Advisor", ""
+
+        ann, bob, cat, dan = H("Ann A"), H("Bob B"), H("Cat C"), H("Dan D")
+        k = {h: " ".join(sorted(hfdi_live._name_key(h.name))) for h in (ann, bob, cat, dan)}
+        pairs = [(ann, 5.0, 3.0),        # desk +2
+                 (bob, 4.0, 4.0),        # desk +0
+                 (cat, 1373.0, 3616.0),  # the desk's Sep was off: its Oct is the YTD
+                 (dan, 9.0, 1.0)]        # desk +8, the source has +1: not reproduced
+        src = {hfdi_live._name_key("Ann A"): [0] * 8 + [3, 5, 5, 5],
+               hfdi_live._name_key("Bob B"): [0] * 8 + [4, 4, 4, 4],
+               hfdi_live._name_key("Cat C"): [0] * 8 + [1300, 1373, 1373, 1373],
+               hfdi_live._name_key("Dan D"): [0] * 8 + [1, 2, 2, 2]}
+        weak = {hfdi_live._name_key("Bob B"): [0] * 8 + [4, 4, 4, 4]}
+        cands = [("weak", hfdi_live._by_name(lambda y: weak)),
+                 ("good", hfdi_live._by_name(lambda y: src))]
+        rule, tries = hfdi_live._prove("own_leads", "pa", pairs, cands, 2026, 10, {}, {})
+        self.assertEqual(rule[0], "good")
+        self.assertEqual(rule[3], frozenset({k[ann], k[bob], k[cat]}))
+        self.assertIn("reproduces 3 of 4 people", "\n".join(tries))
+
     def test_code_map_does_not_trust_the_active_flag(self):
         from unittest import mock
 

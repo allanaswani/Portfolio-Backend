@@ -959,9 +959,32 @@ _GROUP_NAMES = {"pa": "advisors", "tl": "team leaders", "sm": "sales managers"}
 
 
 def _prove(sheet, group, pairs, candidates, year, run, codes, detail):
-    """The first rule for this role group whose change gives the desk's for
-    every one of ``pairs`` → ((label, source, flags) or None, [why per rule])."""
-    tries = []
+    """The rule for this role group that reproduces the most of its people's
+    desk figures, and WHO it reproduces → ((label, source, flags, matched
+    keys) or None, [why per rule]).
+
+    Proven per person, not all-or-nothing: the desk's template is month-end
+    snapshots with hand corrections (figures that fall, accounts counted when
+    funded), so no rule reproduces every person, and one person off used to
+    keep the whole role on the desk's figure. A person is reproduced when the
+    source's change to the desk's month equals the desk's change, or the
+    source's year to date equals the desk's figure. Only reproduced people
+    read live; the rest keep the desk's figure."""
+    best, tries = None, []
+    for result in _each_rule(sheet, group, pairs, candidates, year, run, codes, detail, tries):
+        label, src, fn, matched, movers = result
+        if movers and (best is None or (len(matched), movers) > (len(best[3]), best[4])):
+            best = result
+    if best is None:
+        return None, tries
+    label, src, fn, matched, movers = best
+    tries.append(f"=> {label}: live for the {len(matched)} people it reproduces")
+    return (label, src, reader_flags(fn), frozenset(matched)), tries
+
+
+def _each_rule(sheet, group, pairs, candidates, year, run, codes, detail, tries):
+    """Every rule's comparison for one role group → yields (label, source,
+    reader, reproduced keys, reproduced people whose desk figure moved)."""
     for label, fn in candidates:
         roles = getattr(fn, "roles", None)
         if roles and group not in roles:
@@ -972,7 +995,7 @@ def _prove(sheet, group, pairs, candidates, year, run, codes, detail):
         except Exception as exc:  # noqa: BLE001 - the next rule
             tries.append(f"{label}: not read ({type(exc).__name__}: {str(exc)[:120]})")
             continue
-        moved = []
+        moved, ok = [], []
         for h, now, before in pairs:
             key = source_key(fn, h, codes)
             if not key:
@@ -984,36 +1007,38 @@ def _prove(sheet, group, pairs, candidates, year, run, codes, detail):
                 # the source's (a person the source lacks reads None).
                 got = series[run - 1] if series else None
                 moved.append((shown, now, got, now))
+                if got is not None and abs(now - got) <= max(abs(now) * TOLERANCE, 0.0005):
+                    ok.append((shown, now))
             else:
                 series = series or [0] * 12
-                moved.append((shown, now - before,
-                              series[run - 1] - series[run - 2], now))
+                change = series[run - 1] - series[run - 2]
+                moved.append((shown, now - before, change, now))
+                slack = max(0.5, abs(now) * TOLERANCE)
+                # The desk's change, or - where the desk's previous month
+                # was off - its year to date.
+                if abs((now - before) - change) <= slack or abs(now - series[run - 1]) <= slack:
+                    ok.append((shown, now - before))
         if not moved:
             tries.append(f"{label}: nobody on it has a key the source carries")
             continue
-        if level:
-            bad = [m for m in moved if m[2] is None
-                   or abs(m[1] - m[2]) > max(abs(m[1]) * TOLERANCE, 0.0005)]
-        else:
-            bad = [m for m in moved if abs(m[1] - m[2]) > max(0.5, abs(m[3]) * TOLERANCE)]
         # Every person compared, for hfdi_live_check --detail: (key, the
         # desk's change - or, for a rate, its figure - the source's, the
         # desk's figure).
         detail.setdefault("_rows", {})[f"{sheet} / {label} [{_GROUP_NAMES[group]}]"] = [
             (k, d, 0.0 if s is None else s, n) for k, d, s, n in moved]
-        moving = sum(1 for m in moved if m[1] != 0)
-        if not bad and moving:
+        movers = sum(1 for _k, d in ok if d != 0)
+        if len(ok) == len(moved) and movers:
             tries.append(f"{label}: its change to {datetime.date(year, run, 1):%b} gives "
-                         f"the desk's for all {len(moved)} people ({moving} moved)")
-            return (label, src, reader_flags(fn)), tries
-        tries.append(f"{label}: {len(bad)} of {len(moved)} people's change differs"
-                     if bad else f"{label}: nobody's figure moved - nothing to prove on")
-    return None, tries
+                         f"the desk's for all {len(moved)} people ({movers} moved)")
+        else:
+            tries.append(f"{label}: reproduces {len(ok)} of {len(moved)} people "
+                         f"({movers} whose figure moved)")
+        yield label, src, fn, {k for k, _d in ok}, movers
 
 
 def proof_cache_key(year, run):
-    # v5: a rule per role group - advisors, team leaders, sales managers.
-    return f"hfdi_live_proof:v5:{year}:{run}"
+    # v6: proven per person - the best rule per role, live for whom it reproduces.
+    return f"hfdi_live_proof:v6:{year}:{run}"
 
 
 def live_hfdi_card(book, actuals, holder, as_at):
@@ -1055,9 +1080,13 @@ def live_hfdi_card(book, actuals, holder, as_at):
         rule = rules.get(group)
         if not rule:
             continue
-        label, src, fn = rule
+        label, src, fn, matched = rule
         key = source_key(fn, holder, codes)
         if not key:
+            continue
+        # Live only for a person the rule reproduced on the desk's own month.
+        shown = " ".join(sorted(key)) if isinstance(key, frozenset) else key
+        if shown not in matched:
             continue
         grid = filled.get(sheet) or []
         r = _person_rows(grid, holder, first)
