@@ -199,6 +199,186 @@ def _month_ends(year):
     return [datetime.date(year, m, calendar.monthrange(year, m)[1]) for m in range(1, 13)]
 
 
+# ── The Weighted Sales Dashboard: weighted_sales_report.py ───────────────────
+# The desk's per-staff source for the Property Advisor card's sales, leads,
+# follow-ups, accounts, loans and premiums (calculate_property_advisor_
+# performance): each KPI a monthly pivot by staff_name, every source merged on
+# to the staff map - hfdi_employee_data rows with staff_unit 'Property Sales'
+# and a role the report has KPIs for (calculate_staff_mapping).
+
+_WS_ROLES = ("property_advisor", "team_leader", "sales_manager")
+
+#: ASSIGNMENT_HISTORY_JSON staff_assignments: the seller's primary project as
+#: of the sale date, where it differed from today's (dates inclusive).
+_WS_POSTINGS = [
+    ("Jedidah Mwangi", "Ngong Town", datetime.date(2026, 1, 1), datetime.date(2026, 1, 31)),
+    ("Purity Muthoni", "Ngong Town", datetime.date(2026, 1, 1), datetime.date(2026, 1, 31)),
+    ("Jedidah Mwangi", "Ngong Town", datetime.date(2026, 2, 1), datetime.date(2026, 2, 28)),
+    ("Purity Muthoni", "Ngong Town", datetime.date(2026, 2, 1), datetime.date(2026, 2, 28)),
+]
+
+
+def _ws_staff():
+    """The report's staff map → [(staff_name, is property advisor, primary
+    project, sales code)], one entry per hfdi_employee_data row - a merge on
+    it repeats a row for a name or code the table carries twice, as pandas
+    does in the report."""
+    import re
+
+    out = []
+    for name, role, project, code, unit in _rows(
+            "SELECT staff_name, staff_role, primary_project, sales_code, staff_unit "
+            "FROM hfdi_employee_data", []):
+        if str(unit or "") != "Property Sales":
+            continue
+        if str(role or "").lower().replace(" ", "_") not in _WS_ROLES:
+            continue
+        pa = bool(re.match(r"^\s*property\s+advisor\s*$", str(role or ""), re.I))
+        out.append((name, pa, project, code))
+    return out
+
+
+def _ws_posting(name, project, when):
+    for who, p, start, end in _WS_POSTINGS:
+        if who == name and start <= when <= end:
+            return p
+    return project
+
+
+def ws_sales(year, own=None, value=False):
+    """Primary project sales (own=True), project cross sales (own=False) and
+    sales value (value=True, every project): hfdi_weighted_dashboard_sales_data
+    by sale_month, property advisors only, own = the unit's project is the
+    seller's primary project as of the sale."""
+    staff = {}
+    for name, pa, project, _code in _ws_staff():
+        staff.setdefault(name, []).append((pa, project))
+    rows = []
+    for name, project, unit, sold, worth in _rows(
+            f"SELECT staff_name, project_name, unit_name, {_DATE.format(c='sale_month')}, "
+            f"COALESCE(unit_value, 0) FROM hfdi_weighted_dashboard_sales_data", []):
+        if not isinstance(sold, datetime.date) or sold.year != year:
+            continue
+        for pa, primary in staff.get(name, []):
+            if not pa:
+                continue
+            match = project == _ws_posting(name, primary, sold)
+            if own is not None and match != own:
+                continue
+            if value:
+                rows.append((_name_key(name), sold, float(worth or 0)))
+            elif unit is not None:
+                rows.append((_name_key(name), sold, 1))
+    return _monthly_keyed(rows)
+
+
+def _monthly_keyed(rows):
+    """[(key, date, value)] → {key: [ytd Jan..Dec]} (keys need not be text)."""
+    out = {}
+    for key, when, value in rows:
+        if key and isinstance(when, datetime.date):
+            months = out.setdefault(key, [0.0] * 12)
+            for m in range(when.month, 13):
+                months[m - 1] += float(value or 0)
+    return out
+
+
+def _ws_authored(table, id_col, year):
+    """own_leads / leads_followup: id_col counted per staff_name by the
+    month of date_authored (the row's own date)."""
+    staff = {}
+    for name, *_rest in _ws_staff():
+        staff[name] = staff.get(name, 0) + 1
+    rows = []
+    for name, ident, when in _rows(
+            f"SELECT staff_name, {id_col}, {_DATE.format(c='date_authored')} FROM {table}", []):
+        if ident is None or not isinstance(when, datetime.date) or when.year != year:
+            continue
+        rows.extend([(_name_key(name), when, 1)] * max(1, staff.get(name, 0)))
+    return _monthly_keyed(rows)
+
+
+def ws_leads(year):
+    return _ws_authored("hfdi_weighted_dashboard_leads_data", "in_id", year)
+
+
+def ws_followups(year):
+    return _ws_authored("hfdi_weighted_dashboard_leads_followup_data", "fp_id", year)
+
+
+def _ws_by_code(rows):
+    """[(sales code, date, value)] merged on the staff map's sale_code →
+    property advisors' {name key: [ytd]}."""
+    staff = {}
+    for name, pa, _project, code in _ws_staff():
+        if pa and code is not None:
+            staff.setdefault(str(code), []).append(name)
+    return _monthly_keyed([(_name_key(name), when, value)
+                           for code, when, value in rows
+                           for name in staff.get(str(code or ""), [])])
+
+
+def ws_accounts(year):
+    """Bank accounts: daily_sales_accounts_with_cto for the codes of active
+    property advisors, team leaders and sales managers (the report's query),
+    spaces taken out of sale_code, Funded (bal > 0 or account_cto > 0),
+    counted by the month the account opened."""
+    rows = _rows(
+        f"SELECT REPLACE(sale_code::text, ' ', ''), {_DATE.format(c='acc_open_date')}, "
+        f"COALESCE(bal, 0), COALESCE(account_cto, 0) FROM daily_sales_accounts_with_cto "
+        f"WHERE sale_code IN (SELECT sales_code FROM hfdi_employee_data WHERE active = 1 "
+        f"AND staff_role IN ('Property Advisor', 'Team Leader', 'Sales Manager'))", [])
+    return _ws_by_code([(code, when, 1) for code, when, bal, cto in rows
+                        if isinstance(when, datetime.date) and when.year == year
+                        and (float(bal or 0) > 0 or float(cto or 0) > 0)])
+
+
+def ws_loans(year):
+    """Approved loans: iapply_loan_approvals_data_dump joined to
+    hfdi_employee_data on seller_code; approved = an approved amount, an
+    approval date (offer letter, else drawdown initiation) and no
+    'cancelled' in status_to; counted by the approval month."""
+    approval = (f"COALESCE({_DATE.format(c='l.offer_letter_generation')}, "
+                f"{_DATE.format(c='l.drawdown_initiation_credit')})")
+    rows = _rows(
+        f"SELECT TRIM(l.seller_code::text), {approval}, l.amount_approved::text, "
+        f"LOWER(COALESCE(l.status_to::text, '')) FROM iapply_loan_approvals_data_dump l "
+        f"JOIN hfdi_employee_data hed ON hed.sales_code = l.seller_code", [])
+    out = []
+    for code, when, amount, status in rows:
+        try:
+            approved = float(str(amount).strip()) if amount not in (None, "") else 0.0
+        except ValueError:
+            approved = 0.0
+        if "cancelled" in status or not approved or not isinstance(when, datetime.date):
+            continue
+        if when.year == year:
+            out.append((code, when, 1))
+    return _ws_by_code(out)
+
+
+def ws_insurance(year):
+    """Insurance: insurance_policies, exact repeats dropped, the report's two
+    code fixes, this year's policies on HFCB-Properties branches or an
+    hfdi_employee_data code, spaces out of the code, paid premiums summed by
+    the month the policy started."""
+    code = ("CASE WHEN LOWER(c.sales_person) LIKE '%%mary mungai%%' THEN 'MM4251' "
+            "WHEN LOWER(c.insured) LIKE '%%lucy ngima maina%%' THEN 'AMM3550' ELSE c.code END")
+    rows = _rows(f"""
+        WITH cte AS (
+            SELECT *, ROW_NUMBER() OVER (PARTITION BY r_number, starting_date, policy_no, product,
+                                         premiums, paid, sales_person, code ORDER BY id DESC) AS rn
+            FROM insurance_policies)
+        SELECT REPLACE(({code})::text, ' ', ''), {_DATE.format(c='c.starting_date')},
+               COALESCE(NULLIF(TRIM(c.paid::text), ''), '0')::numeric
+        FROM cte c LEFT JOIN hfdi_employee_data hed ON hed.sales_code = ({code})
+        WHERE c.rn = 1 AND c.year::text >= %s
+          AND (LOWER(c.branch) LIKE '%%hfdi%%' OR LOWER(c.branch) LIKE '%%proper%%'
+               OR hed.sales_code IS NOT NULL)""", [str(year)])
+    return _ws_by_code([(c, when, v) for c, when, v in rows
+                        if isinstance(when, datetime.date) and when.year == year])
+
+
 # ── AHB (affordable housing) sales: afh_applications.py ──────────────────────
 
 def afh_applications(year):
@@ -391,19 +571,29 @@ def leave_share(year):
     return out
 
 
+_WS = "weighted sales dashboard"
+
 CANDIDATES = {
-    "own_project_sales": [("own project units in the year's pipeline (seller summary report)",
-                           _by_pf(lambda y: project_sales(y, True)))],
-    "project_cross_sales": [("other projects' units in the year's pipeline (seller summary report)",
-                             _by_pf(lambda y: project_sales(y, False)))],
+    "own_project_sales": [
+        (f"primary project sales ({_WS})", _by_name(lambda y: ws_sales(y, own=True))),
+        ("own project units in the year's pipeline (seller summary report)",
+         _by_pf(lambda y: project_sales(y, True)))],
+    "project_cross_sales": [
+        (f"project cross sales ({_WS})", _by_name(lambda y: ws_sales(y, own=False))),
+        ("other projects' units in the year's pipeline (seller summary report)",
+         _by_pf(lambda y: project_sales(y, False)))],
     "sales_value": [
+        (f"sales value, every project ({_WS})", _by_name(lambda y: ws_sales(y, value=True))),
         ("own project units' value in the year's pipeline (seller summary report)",
          _by_pf(lambda y: project_sales(y, True, value=True))),
         ("every project's units' value in the year's pipeline (seller summary report)",
          _by_pf(lambda y: _merge(project_sales(y, True, value=True),
                                  project_sales(y, False, value=True))))],
-    "bancassurance_sale": [("paid premiums (group synergies report)", insurance_paid)],
+    "bancassurance_sale": [
+        (f"paid premiums ({_WS})", _by_name(ws_insurance)),
+        ("paid premiums (group synergies report)", insurance_paid)],
     "bank_accounts": [
+        (f"funded accounts ({_WS})", _by_name(ws_accounts)),
         ("funded accounts opened (group synergies report)", lambda y: _accounts(y, True, "n")),
         ("accounts opened (group synergies report)", lambda y: _accounts(y, False, "n"))],
     "accounts_deposits": [
@@ -412,13 +602,17 @@ CANDIDATES = {
         ("balances of accounts opened (group synergies report)",
          lambda y: _accounts(y, False, "bal"))],
     "mortgage_sale": [
+        (f"approved loans ({_WS})", _by_name(ws_loans)),
         ("approved loans (group synergies report)", lambda y: _loans(y, "count")),
         ("approved amount (group synergies report)", lambda y: _loans(y, "amount"))],
     "afh_applications": [("affordable-housing applications (AFH Applications report)",
                           _by_pf(afh_applications))],
-    "own_leads": [("CRM leads by staff (CRM customers daily report)", _by_name(own_leads))],
-    "leads_followups": [("follow-ups by staff (follow-ups TAT report)",
-                         _by_name(leads_followups))],
+    "own_leads": [
+        (f"own leads ({_WS})", _by_name(ws_leads)),
+        ("CRM leads by staff (CRM customers daily report)", _by_name(own_leads))],
+    "leads_followups": [
+        (f"leads follow-ups ({_WS})", _by_name(ws_followups)),
+        ("follow-ups by staff (follow-ups TAT report)", _by_name(leads_followups))],
     "tat": [
         ("average hours to first follow-up, the month (follow-ups TAT report)",
          _level(_by_name(_tat_series("first", ytd=False)))),
@@ -565,12 +759,13 @@ def proof(book, actuals, year):
             chosen[sheet], detail[sheet] = None, "nobody on it with a figure"
             continue
         chosen[sheet] = None
+        tries = []
         for label, fn in candidates:
             level = getattr(fn, "level", False)
             try:
                 src = fn(year)
             except Exception as exc:  # noqa: BLE001 - the next rule
-                detail[sheet] = f"{label}: not read ({type(exc).__name__})"
+                tries.append(f"{label}: not read ({type(exc).__name__}: {str(exc)[:120]})")
                 continue
             moved = []
             for h, now, before in pairs:
@@ -589,7 +784,7 @@ def proof(book, actuals, year):
                     moved.append((shown, now - before,
                                   series[run - 1] - series[run - 2], now))
             if not moved:
-                detail[sheet] = f"{label}: nobody on it has a key the source carries"
+                tries.append(f"{label}: nobody on it has a key the source carries")
                 continue
             if level:
                 bad = [m for m in moved if m[2] is None
@@ -604,11 +799,13 @@ def proof(book, actuals, year):
             moving = sum(1 for m in moved if m[1] != 0)
             if not bad and moving:
                 chosen[sheet] = (label, src, reader_flags(fn))
-                detail[sheet] = (f"{label}: its change to {datetime.date(year, run, 1):%b} gives "
-                                 f"the desk's for all {len(moved)} people ({moving} moved)")
+                tries.append(f"{label}: its change to {datetime.date(year, run, 1):%b} gives "
+                             f"the desk's for all {len(moved)} people ({moving} moved)")
                 break
-            detail[sheet] = (f"{label}: {len(bad)} of {len(moved)} people's change differs"
-                             if bad else f"{label}: nobody's figure moved - nothing to prove on")
+            tries.append(f"{label}: {len(bad)} of {len(moved)} people's change differs"
+                         if bad else f"{label}: nobody's figure moved - nothing to prove on")
+        # Every rule tried, in order, so a failure behind a later rule shows.
+        detail[sheet] = ("\n" + " " * 40).join(tries)
     chosen["_detail"] = detail
     return chosen
 

@@ -232,6 +232,37 @@ class HfdiTests(TestCase):
         self.assertEqual(first_tat[9], 6.0)                  # (0 + 12) / 2
         self.assertEqual(first_ytd[10], (0 + 12 + 0 + 6) / 4)
 
+    def test_weighted_dashboard_sales_as_the_report_splits_them(self):
+        """weighted_sales_report: property advisors only, own = the unit's
+        project is the seller's primary project AS OF the sale (Jedidah
+        Mwangi was on Ngong Town in January), every project in sales value."""
+        from unittest import mock
+
+        from . import hfdi_live
+
+        staff = [("Jedidah Mwangi", "Property Advisor", "Fahari", "JM1", "Property Sales"),
+                 ("Tim Lead", "Team Leader", "Fahari", "TL1", "Property Sales"),
+                 ("Other Unit", "Property Advisor", "Fahari", "OU1", "Collections")]
+        sales = [("Jedidah Mwangi", "Ngong Town", "U1", datetime.date(2026, 1, 15), 5_000_000),
+                 ("Jedidah Mwangi", "Ngong Town", "U2", datetime.date(2026, 3, 15), 6_000_000),
+                 ("Jedidah Mwangi", "Fahari", "U3", datetime.date(2026, 3, 20), 7_000_000),
+                 ("Tim Lead", "Fahari", "U4", datetime.date(2026, 3, 20), 1),
+                 ("Other Unit", "Fahari", "U5", datetime.date(2026, 3, 20), 1),
+                 ("Jedidah Mwangi", "Fahari", "U6", datetime.date(2025, 12, 20), 1)]
+
+        def rows(sql, params):
+            return staff if "FROM hfdi_employee_data" in sql else sales
+
+        jm = hfdi_live._name_key("Jedidah Mwangi")
+        with mock.patch.object(hfdi_live, "_rows", side_effect=rows):
+            own = hfdi_live.ws_sales(2026, own=True)
+            cross = hfdi_live.ws_sales(2026, own=False)
+            value = hfdi_live.ws_sales(2026, value=True)
+        self.assertEqual(own[jm][:3], [1, 1, 2])          # Jan Ngong Town (posting), Mar Fahari
+        self.assertEqual(cross[jm][:3], [0, 0, 1])        # Mar Ngong Town, no longer hers
+        self.assertEqual(value[jm][2], 18_000_000)
+        self.assertEqual(set(own), {jm})                  # team leader, other unit, 2025: out
+
     def test_code_map_does_not_trust_the_active_flag(self):
         from unittest import mock
 
