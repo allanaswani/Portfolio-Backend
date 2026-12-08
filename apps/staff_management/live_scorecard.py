@@ -1725,9 +1725,12 @@ def _tat_ytd(sales_code, year, sla_days=7, branch_code=None, bank_wide=False):
     → ``(average_days, share_within_sla, applications, latest)``
 
     ``iapply_loan_approvals_data_dump`` carries ``seller_code`` and
-    ``total_bank_tat`` - the BANK's own turnaround, which is the one the card
-    measures. ``tat`` includes time spent waiting on the customer, and holding
-    an RM to that would be holding them to somebody else's delay.
+    ``total_bank_tat``. In the iApply report (loan_tat_iapply_automation.py)
+    that is every step of the application added up - each step the gap since
+    the previous action, the first since creation, closing steps counted 0 -
+    across ALL stages, not only the branch; for an open application, creation
+    to the latest recorded action. It does not take out time waiting on the
+    customer. ``manage.py loan_tat_trail <application>`` shows the steps.
 
     Both figures are returned because the cards ask for both: "TAT (Loan)" is
     a number of days against a 7-day target, and "Weigted TAT" is the share of
