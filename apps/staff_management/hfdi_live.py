@@ -200,76 +200,129 @@ def _month_ends(year):
 
 
 # ── The Weighted Sales Dashboard: weighted_sales_report.py ───────────────────
-# The desk's per-staff source for the Property Advisor card's sales, leads,
-# follow-ups, accounts, loans and premiums (calculate_property_advisor_
-# performance): each KPI a monthly pivot by staff_name, every source merged on
-# to the staff map - hfdi_employee_data rows with staff_unit 'Property Sales'
-# and a role the report has KPIs for (calculate_staff_mapping).
+# The desk's per-staff source for the sales, leads, follow-ups, accounts,
+# loans and premiums lines. The report scores three roles, each its own way:
+#
+# * property advisors (calculate_property_advisor_performance) - their own
+#   sales, leads, follow-ups, and the accounts/loans/premiums on their code;
+# * team leaders (calculate_team_leader_performance) - every sale of the
+#   projects they lead, their advisors' cross sales, the value of both, their
+#   team's leads and follow-ups, and the accounts/loans/premiums of everyone
+#   whose team leader they are (their own included);
+# * sales managers (calculate_sales_manager_performance) - the same over the
+#   sales manager columns, no leads or follow-ups.
+#
+# Every source is merged on to the staff map: hfdi_employee_data rows with
+# staff_unit 'Property Sales' and a role the report has KPIs for, the sales
+# manager being the active project target's for the person's primary project.
 
 _WS_ROLES = ("property_advisor", "team_leader", "sales_manager")
 
-#: ASSIGNMENT_HISTORY_JSON staff_assignments: the seller's primary project as
-#: of the sale date, where it differed from today's (dates inclusive).
+#: ASSIGNMENT_HISTORY_JSON staff_assignments: (staff_name, primary_project,
+#: team_leader, sales_manager, from, to) - the posting as of a date, where it
+#: differed from today's (dates inclusive; a blank leader credits nobody).
 _WS_POSTINGS = [
-    ("Jedidah Mwangi", "Ngong Town", datetime.date(2026, 1, 1), datetime.date(2026, 1, 31)),
-    ("Purity Muthoni", "Ngong Town", datetime.date(2026, 1, 1), datetime.date(2026, 1, 31)),
-    ("Jedidah Mwangi", "Ngong Town", datetime.date(2026, 2, 1), datetime.date(2026, 2, 28)),
-    ("Purity Muthoni", "Ngong Town", datetime.date(2026, 2, 1), datetime.date(2026, 2, 28)),
+    ("Jedidah Mwangi", "Ngong Town", "", "Muthoni Kariuki", datetime.date(2026, 1, 1), datetime.date(2026, 1, 31)),
+    ("Purity Muthoni", "Ngong Town", "", "Muthoni Kariuki", datetime.date(2026, 1, 1), datetime.date(2026, 1, 31)),
+    ("Jedidah Mwangi", "Ngong Town", "Rachael Gatana", "Muthoni Kariuki", datetime.date(2026, 2, 1), datetime.date(2026, 2, 28)),
+    ("Purity Muthoni", "Ngong Town", "Rachael Gatana", "Muthoni Kariuki", datetime.date(2026, 2, 1), datetime.date(2026, 2, 28)),
+]
+
+#: ASSIGNMENT_HISTORY_JSON project_leadership: (project_name, team_leader,
+#: sales_manager, from, to; None = still current).
+_WS_PROJECT_LEADS = [
+    ("Ngong Town", "", "Muthoni Kariuki", datetime.date(2026, 1, 1), datetime.date(2026, 1, 31)),
+    ("Ngong Town", "Rachael Gatana", "Muthoni Kariuki", datetime.date(2026, 2, 1), datetime.date(2026, 6, 30)),
+    ("Elizaphan Plaza", "Victor Wanyonyi", "Muthoni Kariuki", datetime.date(2026, 1, 1), datetime.date(2026, 10, 31)),
+    ("Elizaphan Plaza", "Rachael Gatana", "Muthoni Kariuki", datetime.date(2026, 11, 1), None),
+    ("Villa Kazi - Madison", "Peter Ndeleva", "Ernest Oduor", datetime.date(2026, 1, 1), datetime.date(2026, 8, 31)),
+    ("Fahari Residences", "Anthony Mutunga", "Muthoni Kariuki", datetime.date(2026, 9, 1), None),
+    ("Mangu Gardens Limited", "Anthony Mutunga", "Muthoni Kariuki", datetime.date(2026, 9, 1), None),
+    ("Fahari Residences", "Jane Gitiya", "Mary Mungai", datetime.date(2026, 1, 1), datetime.date(2026, 8, 31)),
+    ("Sagana Residences", "Mwihaki Karumba", "Mary Mungai", datetime.date(2026, 1, 1), datetime.date(2026, 8, 31)),
+    ("Mangu Gardens Limited", "Anthony Mutunga", "Mary Mungai", datetime.date(2026, 1, 1), datetime.date(2026, 8, 31)),
 ]
 
 
+def _as_of(history, key, when):
+    """lookup_as_of: the latest-starting history row for ``key`` whose window
+    holds ``when`` → its values, or None (no history: keep today's)."""
+    hit = None
+    for row in history:
+        start, end = row[-2], row[-1]
+        if row[0] == key and start <= when and (end is None or when <= end):
+            if hit is None or start >= hit[-2]:
+                hit = row
+    return hit[1:-2] if hit else None
+
+
 def _ws_staff():
-    """The report's staff map → [(staff_name, is property advisor, primary
-    project, sales code)], one entry per hfdi_employee_data row - a merge on
-    it repeats a row for a name or code the table carries twice, as pandas
-    does in the report."""
+    """The report's staff map: one dict per hfdi_employee_data row (a merge
+    on it repeats a sale for a name or code the table carries twice, as
+    pandas does in the report)."""
     import re
 
+    leads = {}
+    for project, sm in _rows(
+            "SELECT crm.project_name, t.sales_manager FROM hfdi_performance_target_feedback t "
+            "LEFT JOIN hfdi_crm_projects crm ON crm.project_id = t.project_id "
+            "WHERE t.is_active = TRUE", []):
+        leads.setdefault(project, []).append(sm)
     out = []
-    for name, role, project, code, unit in _rows(
-            "SELECT staff_name, staff_role, primary_project, sales_code, staff_unit "
-            "FROM hfdi_employee_data", []):
+    for name, role, project, code, unit, tl, start in _rows(
+            "SELECT staff_name, staff_role, primary_project, sales_code, staff_unit, "
+            "team_leader, start_date FROM hfdi_employee_data", []):
         if str(unit or "") != "Property Sales":
             continue
-        if str(role or "").lower().replace(" ", "_") not in _WS_ROLES:
+        role_key = str(role or "").lower().replace(" ", "_")
+        if role_key not in _WS_ROLES:
             continue
-        pa = bool(re.match(r"^\s*property\s+advisor\s*$", str(role or ""), re.I))
-        out.append((name, pa, project, code))
+        for sm in leads.get(project) or [None]:
+            out.append({
+                "name": name, "project": project, "code": code, "tl": tl or None, "sm": sm or None,
+                "start": start if isinstance(start, datetime.date) else None,
+                "pa": bool(re.match(r"^\s*property\s+advisor\s*$", str(role or ""), re.I)),
+                "role": role_key})
     return out
 
 
-def _ws_posting(name, project, when):
-    for who, p, start, end in _WS_POSTINGS:
-        if who == name and start <= when <= end:
-            return p
-    return project
+def _ws_context():
+    """(staff by name, staff by code, leader start dates, project leaders,
+    team leaders' names, sales managers' names)."""
+    staff = _ws_staff()
+    by_name, by_code, starts = {}, {}, {}
+    for s in staff:
+        by_name.setdefault(s["name"], []).append(s)
+        if s["code"] is not None:
+            by_code.setdefault(str(s["code"]).replace(" ", ""), []).append(s)
+        starts.setdefault(s["name"], s["start"])
+    projects = {}
+    for project, tl, sm in _rows(
+            "SELECT crm.project_name, t.team_leader, t.sales_manager "
+            "FROM hfdi_performance_target_feedback t "
+            "LEFT JOIN hfdi_crm_projects crm ON crm.project_id = t.project_id "
+            "WHERE t.is_active = TRUE", []):
+        projects.setdefault(project, []).append((tl or None, sm or None))
+    tls = {s["name"] for s in staff if s["role"] == "team_leader"}
+    sms = {s["name"] for s in staff if s["role"] == "sales_manager"}
+    return by_name, by_code, starts, projects, tls, sms
 
 
-def ws_sales(year, own=None, value=False):
-    """Primary project sales (own=True), project cross sales (own=False) and
-    sales value (value=True, every project): hfdi_weighted_dashboard_sales_data
-    by sale_month, property advisors only, own = the unit's project is the
-    seller's primary project as of the sale."""
-    staff = {}
-    for name, pa, project, _code in _ws_staff():
-        staff.setdefault(name, []).append((pa, project))
-    rows = []
-    for name, project, unit, sold, worth in _rows(
-            f"SELECT staff_name, project_name, unit_name, {_DATE.format(c='sale_month')}, "
-            f"COALESCE(unit_value, 0) FROM hfdi_weighted_dashboard_sales_data", []):
-        if not isinstance(sold, datetime.date) or sold.year != year:
-            continue
-        for pa, primary in staff.get(name, []):
-            if not pa:
-                continue
-            match = project == _ws_posting(name, primary, sold)
-            if own is not None and match != own:
-                continue
-            if value:
-                rows.append((_name_key(name), sold, float(worth or 0)))
-            elif unit is not None:
-                rows.append((_name_key(name), sold, 1))
-    return _monthly_keyed(rows)
+def _started(leader, when, starts):
+    """apply_leadership_start_date_filter: a leader is credited only on or
+    after their start_date (no start date on the map: always)."""
+    if not leader:
+        return None
+    start = starts.get(leader)
+    return leader if start is None or when >= start else None
+
+
+def _posting(s, when):
+    """The person's (primary project, team leader, sales manager) as of a date."""
+    hist = _as_of(_WS_POSTINGS, s["name"], when)
+    if hist:
+        return hist[0], hist[1] or None, hist[2] or None
+    return s["project"], s["tl"], s["sm"]
 
 
 def _monthly_keyed(rows):
@@ -283,19 +336,78 @@ def _monthly_keyed(rows):
     return out
 
 
-def _ws_authored(table, id_col, year):
-    """own_leads / leads_followup: id_col counted per staff_name by the
-    month of date_authored (the row's own date)."""
-    staff = {}
-    for name, *_rest in _ws_staff():
-        staff[name] = staff.get(name, 0) + 1
+def _named(rows, names=None):
+    """[(staff name, date, value)] → {name key: [ytd]}, only ``names`` if given."""
+    return _monthly_keyed([(_name_key(n), when, v) for n, when, v in rows
+                           if n and (names is None or n in names)])
+
+
+def _ws_sales_rows(year):
+    """clean_and_process_sales_data → one dict per sale row after the merges."""
+    by_name, _by_code, starts, projects, _tls, _sms = _ws_context()
+    out = []
+    for name, project, unit, sold, worth in _rows(
+            f"SELECT staff_name, project_name, unit_name, {_DATE.format(c='sale_month')}, "
+            f"COALESCE(unit_value, 0) FROM hfdi_weighted_dashboard_sales_data", []):
+        if not isinstance(sold, datetime.date) or sold.year != year:
+            continue
+        sellers = by_name.get(name) or [None]
+        for s in sellers:
+            primary, s_tl, s_sm = _posting(s, sold) if s else (None, None, None)
+            hist = _as_of(_WS_PROJECT_LEADS, project, sold)
+            for p_tl, p_sm in (projects.get(project) or [(None, None)]):
+                if hist:
+                    p_tl, p_sm = hist[0] or None, hist[1] or None
+                out.append({
+                    "name": name, "when": sold, "unit": unit, "value": float(worth or 0),
+                    "pa": bool(s and s["pa"]), "own": project == primary,
+                    "tl": _started(p_tl, sold, starts), "sm": _started(p_sm, sold, starts),
+                    "s_tl": _started(s_tl, sold, starts), "s_sm": _started(s_sm, sold, starts)})
+    return out
+
+
+def ws_sales(year, own=None, value=False):
+    """Property advisors: primary project sales (own=True), project cross
+    sales (own=False), sales value of every project (value=True)."""
+    rows = [r for r in _ws_sales_rows(year)
+            if r["pa"] and (own is None or r["own"] == own)
+            and (value or r["unit"] is not None)]
+    return _named([(r["name"], r["when"], r["value"] if value else 1) for r in rows])
+
+
+def ws_team_sales(year, level, kind):
+    """Team leaders (level 'tl') / sales managers ('sm'): ``kind`` 'own' =
+    every sale by the project's leader; 'cross' = advisors' cross sales by
+    the seller's own leader; 'value' = unit value credited to both, once."""
+    seller = "s_" + level
+    out = []
+    for r in _ws_sales_rows(year):
+        if kind == "own" and r["unit"] is not None:
+            out.append((r[level], r["when"], 1))
+        elif kind == "cross" and r["pa"] and not r["own"] and r["unit"] is not None:
+            out.append((r[seller], r["when"], 1))
+        elif kind == "value":
+            for who in {r[level], r[seller]}:
+                out.append((who, r["when"], r["value"]))
+    return _named(out)
+
+
+def _ws_authored(table, id_col, year, by_team=False):
+    """own_leads / leads_followup: id_col counted by the month of
+    date_authored, per author - or per the author's team leader as of then."""
+    by_name, _c, starts, _p, _tls, _sms = _ws_context()
     rows = []
     for name, ident, when in _rows(
             f"SELECT staff_name, {id_col}, {_DATE.format(c='date_authored')} FROM {table}", []):
         if ident is None or not isinstance(when, datetime.date) or when.year != year:
             continue
-        rows.extend([(_name_key(name), when, 1)] * max(1, staff.get(name, 0)))
-    return _monthly_keyed(rows)
+        for s in by_name.get(name) or [None]:
+            if by_team:
+                tl = _posting(s, when)[1] if s else None
+                rows.append((_started(tl, when, starts), when, 1))
+            else:
+                rows.append((name, when, 1))
+    return _named(rows)
 
 
 def ws_leads(year):
@@ -306,38 +418,59 @@ def ws_followups(year):
     return _ws_authored("hfdi_weighted_dashboard_leads_followup_data", "fp_id", year)
 
 
-def _ws_by_code(rows):
+def ws_team_leads(year):
+    return _ws_authored("hfdi_weighted_dashboard_leads_data", "in_id", year, by_team=True)
+
+
+def ws_team_followups(year):
+    return _ws_authored("hfdi_weighted_dashboard_leads_followup_data", "fp_id", year,
+                        by_team=True)
+
+
+def _ws_coded(rows, level):
     """[(sales code, date, value)] merged on the staff map's sale_code →
-    property advisors' {name key: [ytd]}."""
-    staff = {}
-    for name, pa, _project, code in _ws_staff():
-        if pa and code is not None:
-            staff.setdefault(str(code), []).append(name)
-    return _monthly_keyed([(_name_key(name), when, value)
-                           for code, when, value in rows
-                           for name in staff.get(str(code or ""), [])])
+    {name key: [ytd]}: level None = the seller (property advisors); 'tl' /
+    'sm' = the seller's leader as of the date (the seller themself when they
+    are one), team leaders / sales managers only."""
+    _n, by_code, starts, _p, tls, sms = _ws_context()
+    out = []
+    for code, when, value in rows:
+        for s in by_code.get(str(code or "").replace(" ", "")) or []:
+            if level is None:
+                if s["pa"]:
+                    out.append((s["name"], when, value))
+                continue
+            _primary, tl, sm = _posting(s, when)
+            tl, sm = _started(tl, when, starts), _started(sm, when, starts)
+            if s["name"] in tls:
+                tl = s["name"]
+            if s["name"] in sms:
+                sm = s["name"]
+            who = tl if level == "tl" else sm
+            if who in (tls if level == "tl" else sms):
+                out.append((who, when, value))
+    return _named(out)
 
 
-def ws_accounts(year):
-    """Bank accounts: daily_sales_accounts_with_cto for the codes of active
-    property advisors, team leaders and sales managers (the report's query),
-    spaces taken out of sale_code, Funded (bal > 0 or account_cto > 0),
-    counted by the month the account opened."""
+def _ws_accounts_rows(year):
     rows = _rows(
         f"SELECT REPLACE(sale_code::text, ' ', ''), {_DATE.format(c='acc_open_date')}, "
         f"COALESCE(bal, 0), COALESCE(account_cto, 0) FROM daily_sales_accounts_with_cto "
         f"WHERE sale_code IN (SELECT sales_code FROM hfdi_employee_data WHERE active = 1 "
         f"AND staff_role IN ('Property Advisor', 'Team Leader', 'Sales Manager'))", [])
-    return _ws_by_code([(code, when, 1) for code, when, bal, cto in rows
-                        if isinstance(when, datetime.date) and when.year == year
-                        and (float(bal or 0) > 0 or float(cto or 0) > 0)])
+    return [(code, when, 1) for code, when, bal, cto in rows
+            if isinstance(when, datetime.date) and when.year == year
+            and (float(bal or 0) > 0 or float(cto or 0) > 0)]
 
 
-def ws_loans(year):
-    """Approved loans: iapply_loan_approvals_data_dump joined to
-    hfdi_employee_data on seller_code; approved = an approved amount, an
-    approval date (offer letter, else drawdown initiation) and no
-    'cancelled' in status_to; counted by the approval month."""
+def ws_accounts(year, level=None):
+    """Bank accounts: daily_sales_accounts_with_cto for the codes of active
+    property advisors, team leaders and sales managers (the report's query),
+    Funded (bal > 0 or account_cto > 0), by the month the account opened."""
+    return _ws_coded(_ws_accounts_rows(year), level)
+
+
+def _ws_loan_rows(year):
     approval = (f"COALESCE({_DATE.format(c='l.offer_letter_generation')}, "
                 f"{_DATE.format(c='l.drawdown_initiation_credit')})")
     rows = _rows(
@@ -354,14 +487,18 @@ def ws_loans(year):
             continue
         if when.year == year:
             out.append((code, when, 1))
-    return _ws_by_code(out)
+    return out
 
 
-def ws_insurance(year):
-    """Insurance: insurance_policies, exact repeats dropped, the report's two
-    code fixes, this year's policies on HFCB-Properties branches or an
-    hfdi_employee_data code, spaces out of the code, paid premiums summed by
-    the month the policy started."""
+def ws_loans(year, level=None):
+    """Approved loans: iapply_loan_approvals_data_dump joined to
+    hfdi_employee_data on seller_code; approved = an approved amount, an
+    approval date (offer letter, else drawdown initiation) and no
+    'cancelled' in status_to; by the approval month."""
+    return _ws_coded(_ws_loan_rows(year), level)
+
+
+def _ws_insurance_rows(year):
     code = ("CASE WHEN LOWER(c.sales_person) LIKE '%%mary mungai%%' THEN 'MM4251' "
             "WHEN LOWER(c.insured) LIKE '%%lucy ngima maina%%' THEN 'AMM3550' ELSE c.code END")
     rows = _rows(f"""
@@ -375,9 +512,15 @@ def ws_insurance(year):
         WHERE c.rn = 1 AND c.year::text >= %s
           AND (LOWER(c.branch) LIKE '%%hfdi%%' OR LOWER(c.branch) LIKE '%%proper%%'
                OR hed.sales_code IS NOT NULL)""", [str(year)])
-    return _ws_by_code([(c, when, v) for c, when, v in rows
-                        if isinstance(when, datetime.date) and when.year == year])
+    return [(c, when, v) for c, when, v in rows
+            if isinstance(when, datetime.date) and when.year == year]
 
+
+def ws_insurance(year, level=None):
+    """Insurance: insurance_policies, exact repeats dropped, the report's two
+    code fixes, this year's policies on HFCB-Properties branches or an
+    hfdi_employee_data code, paid premiums by the month the policy started."""
+    return _ws_coded(_ws_insurance_rows(year), level)
 
 # ── AHB (affordable housing) sales: afh_applications.py ──────────────────────
 
@@ -573,27 +716,59 @@ def leave_share(year):
 
 _WS = "weighted sales dashboard"
 
+
+def _for(group, fn):
+    """A rule for one role group only: 'pa' property advisors, 'tl' team
+    leaders, 'sm' sales managers (the report scores each its own way)."""
+    fn.roles = (group,)
+    return _by_name(fn)
+
+
+def role_group(holder):
+    """The report's role for a card holder, off the List's role."""
+    role = str(getattr(holder, "role", "") or "").lower()
+    if "team leader" in role:
+        return "tl"
+    if "sales manager" in role:
+        return "sm"
+    return "pa"
+
+
+def _team(label, kind_fn):
+    """The team leader's and the sales manager's version of one rule."""
+    def reader(g):
+        return lambda y: kind_fn(y, g)
+
+    return [(f"{label} ({_WS}, {name})", _for(g, reader(g)))
+            for g, name in (("tl", "team leader"), ("sm", "sales manager"))]
+
+
 CANDIDATES = {
     "own_project_sales": [
-        (f"primary project sales ({_WS})", _by_name(lambda y: ws_sales(y, own=True))),
+        (f"primary project sales ({_WS})", _for("pa", lambda y: ws_sales(y, own=True))),
+        *_team("projects' sales", lambda y, g: ws_team_sales(y, g, "own")),
         ("own project units in the year's pipeline (seller summary report)",
          _by_pf(lambda y: project_sales(y, True)))],
     "project_cross_sales": [
-        (f"project cross sales ({_WS})", _by_name(lambda y: ws_sales(y, own=False))),
+        (f"project cross sales ({_WS})", _for("pa", lambda y: ws_sales(y, own=False))),
+        *_team("advisors' cross sales", lambda y, g: ws_team_sales(y, g, "cross")),
         ("other projects' units in the year's pipeline (seller summary report)",
          _by_pf(lambda y: project_sales(y, False)))],
     "sales_value": [
-        (f"sales value, every project ({_WS})", _by_name(lambda y: ws_sales(y, value=True))),
+        (f"sales value, every project ({_WS})", _for("pa", lambda y: ws_sales(y, value=True))),
+        *_team("sales value", lambda y, g: ws_team_sales(y, g, "value")),
         ("own project units' value in the year's pipeline (seller summary report)",
          _by_pf(lambda y: project_sales(y, True, value=True))),
         ("every project's units' value in the year's pipeline (seller summary report)",
          _by_pf(lambda y: _merge(project_sales(y, True, value=True),
                                  project_sales(y, False, value=True))))],
     "bancassurance_sale": [
-        (f"paid premiums ({_WS})", _by_name(ws_insurance)),
+        (f"paid premiums ({_WS})", _for("pa", lambda y: ws_insurance(y))),
+        *_team("team's paid premiums", lambda y, g: ws_insurance(y, g)),
         ("paid premiums (group synergies report)", insurance_paid)],
     "bank_accounts": [
-        (f"funded accounts ({_WS})", _by_name(ws_accounts)),
+        (f"funded accounts ({_WS})", _for("pa", lambda y: ws_accounts(y))),
+        *_team("team's funded accounts", lambda y, g: ws_accounts(y, g)),
         ("funded accounts opened (group synergies report)", lambda y: _accounts(y, True, "n")),
         ("accounts opened (group synergies report)", lambda y: _accounts(y, False, "n"))],
     "accounts_deposits": [
@@ -602,16 +777,19 @@ CANDIDATES = {
         ("balances of accounts opened (group synergies report)",
          lambda y: _accounts(y, False, "bal"))],
     "mortgage_sale": [
-        (f"approved loans ({_WS})", _by_name(ws_loans)),
+        (f"approved loans ({_WS})", _for("pa", lambda y: ws_loans(y))),
+        *_team("team's approved loans", lambda y, g: ws_loans(y, g)),
         ("approved loans (group synergies report)", lambda y: _loans(y, "count")),
         ("approved amount (group synergies report)", lambda y: _loans(y, "amount"))],
     "afh_applications": [("affordable-housing applications (AFH Applications report)",
                           _by_pf(afh_applications))],
     "own_leads": [
-        (f"own leads ({_WS})", _by_name(ws_leads)),
+        (f"own leads ({_WS})", _for("pa", lambda y: ws_leads(y))),
+        (f"team's leads ({_WS}, team leader)", _for("tl", lambda y: ws_team_leads(y))),
         ("CRM leads by staff (CRM customers daily report)", _by_name(own_leads))],
     "leads_followups": [
-        (f"leads follow-ups ({_WS})", _by_name(ws_followups)),
+        (f"leads follow-ups ({_WS})", _for("pa", lambda y: ws_followups(y))),
+        (f"team's follow-ups ({_WS}, team leader)", _for("tl", lambda y: ws_team_followups(y))),
         ("follow-ups by staff (follow-ups TAT report)", _by_name(leads_followups))],
     "tat": [
         ("average hours to first follow-up, the month (follow-ups TAT report)",
@@ -758,61 +936,84 @@ def proof(book, actuals, year):
         if not pairs:
             chosen[sheet], detail[sheet] = None, "nobody on it with a figure"
             continue
-        chosen[sheet] = None
-        tries = []
-        for label, fn in candidates:
-            level = getattr(fn, "level", False)
-            try:
-                src = fn(year)
-            except Exception as exc:  # noqa: BLE001 - the next rule
-                tries.append(f"{label}: not read ({type(exc).__name__}: {str(exc)[:120]})")
-                continue
-            moved = []
-            for h, now, before in pairs:
-                key = source_key(fn, h, codes)
-                if not key:
-                    continue
-                series = src.get(key)
-                shown = " ".join(sorted(key)) if isinstance(key, frozenset) else key
-                if level:
-                    # A rate or average: the desk's own month figure against
-                    # the source's (a person the source lacks reads None).
-                    got = series[run - 1] if series else None
-                    moved.append((shown, now, got, now))
-                else:
-                    series = series or [0] * 12
-                    moved.append((shown, now - before,
-                                  series[run - 1] - series[run - 2], now))
-            if not moved:
-                tries.append(f"{label}: nobody on it has a key the source carries")
-                continue
-            if level:
-                bad = [m for m in moved if m[2] is None
-                       or abs(m[1] - m[2]) > max(abs(m[1]) * TOLERANCE, 0.0005)]
-            else:
-                bad = [m for m in moved if abs(m[1] - m[2]) > max(0.5, abs(m[3]) * TOLERANCE)]
-            # Every person compared, for hfdi_live_check --detail: (key, the
-            # desk's change - or, for a rate, its figure - the source's, the
-            # desk's figure).
-            detail.setdefault("_rows", {})[f"{sheet} / {label}"] = [
-                (k, d, 0.0 if s is None else s, n) for k, d, s, n in moved]
-            moving = sum(1 for m in moved if m[1] != 0)
-            if not bad and moving:
-                chosen[sheet] = (label, src, reader_flags(fn))
-                tries.append(f"{label}: its change to {datetime.date(year, run, 1):%b} gives "
-                             f"the desk's for all {len(moved)} people ({moving} moved)")
-                break
-            tries.append(f"{label}: {len(bad)} of {len(moved)} people's change differs"
-                         if bad else f"{label}: nobody's figure moved - nothing to prove on")
+        # Each role is proven on its own people: the report credits a team
+        # leader or sales manager with the team's figures, an advisor with
+        # their own, so one rule cannot be proven on all three at once.
+        groups = {}
+        for p in pairs:
+            groups.setdefault(role_group(p[0]), []).append(p)
+        won, lines = {}, []
+        for group, members in sorted(groups.items()):
+            rule, tries = _prove(sheet, group, members, candidates, year, run, codes, detail)
+            if rule:
+                won[group] = rule
+            lines.append(f"[{_GROUP_NAMES[group]}] " + ("\n" + " " * 40).join(tries))
+        chosen[sheet] = won or None
         # Every rule tried, in order, so a failure behind a later rule shows.
-        detail[sheet] = ("\n" + " " * 40).join(tries)
+        detail[sheet] = ("\n" + " " * 38).join(lines)
     chosen["_detail"] = detail
     return chosen
 
 
+_GROUP_NAMES = {"pa": "advisors", "tl": "team leaders", "sm": "sales managers"}
+
+
+def _prove(sheet, group, pairs, candidates, year, run, codes, detail):
+    """The first rule for this role group whose change gives the desk's for
+    every one of ``pairs`` → ((label, source, flags) or None, [why per rule])."""
+    tries = []
+    for label, fn in candidates:
+        roles = getattr(fn, "roles", None)
+        if roles and group not in roles:
+            continue
+        level = getattr(fn, "level", False)
+        try:
+            src = fn(year)
+        except Exception as exc:  # noqa: BLE001 - the next rule
+            tries.append(f"{label}: not read ({type(exc).__name__}: {str(exc)[:120]})")
+            continue
+        moved = []
+        for h, now, before in pairs:
+            key = source_key(fn, h, codes)
+            if not key:
+                continue
+            series = src.get(key)
+            shown = " ".join(sorted(key)) if isinstance(key, frozenset) else key
+            if level:
+                # A rate or average: the desk's own month figure against
+                # the source's (a person the source lacks reads None).
+                got = series[run - 1] if series else None
+                moved.append((shown, now, got, now))
+            else:
+                series = series or [0] * 12
+                moved.append((shown, now - before,
+                              series[run - 1] - series[run - 2], now))
+        if not moved:
+            tries.append(f"{label}: nobody on it has a key the source carries")
+            continue
+        if level:
+            bad = [m for m in moved if m[2] is None
+                   or abs(m[1] - m[2]) > max(abs(m[1]) * TOLERANCE, 0.0005)]
+        else:
+            bad = [m for m in moved if abs(m[1] - m[2]) > max(0.5, abs(m[3]) * TOLERANCE)]
+        # Every person compared, for hfdi_live_check --detail: (key, the
+        # desk's change - or, for a rate, its figure - the source's, the
+        # desk's figure).
+        detail.setdefault("_rows", {})[f"{sheet} / {label} [{_GROUP_NAMES[group]}]"] = [
+            (k, d, 0.0 if s is None else s, n) for k, d, s, n in moved]
+        moving = sum(1 for m in moved if m[1] != 0)
+        if not bad and moving:
+            tries.append(f"{label}: its change to {datetime.date(year, run, 1):%b} gives "
+                         f"the desk's for all {len(moved)} people ({moving} moved)")
+            return (label, src, reader_flags(fn)), tries
+        tries.append(f"{label}: {len(bad)} of {len(moved)} people's change differs"
+                     if bad else f"{label}: nobody's figure moved - nothing to prove on")
+    return None, tries
+
+
 def proof_cache_key(year, run):
-    # v4: rules carry their reader (name-keyed and rate readers, Dec 2026).
-    return f"hfdi_live_proof:v4:{year}:{run}"
+    # v5: a rule per role group - advisors, team leaders, sales managers.
+    return f"hfdi_live_proof:v5:{year}:{run}"
 
 
 def live_hfdi_card(book, actuals, holder, as_at):
@@ -847,8 +1048,12 @@ def live_hfdi_card(book, actuals, holder, as_at):
             rows.append(row)
         filled[sheet] = rows
     live, live_sheets = [], []
-    for sheet, rule in found.items():
-        if sheet.startswith("_") or not rule:
+    group = role_group(holder)
+    for sheet, rules in found.items():
+        if sheet.startswith("_") or not rules:
+            continue
+        rule = rules.get(group)
+        if not rule:
             continue
         label, src, fn = rule
         key = source_key(fn, holder, codes)

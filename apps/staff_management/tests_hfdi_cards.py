@@ -132,7 +132,7 @@ class HfdiTests(TestCase):
                 mock.patch.object(hfdi_live, "code_map",
                                   return_value={frozenset(name_tokens("Pat Advisor")): "PA1"}):
             found = hfdi_live.proof(book, actuals, 2026)
-            self.assertEqual(found["own_project_sales"][0], "rule B")
+            self.assertEqual(found["own_project_sales"]["pa"][0], "rule B")
             self.assertIn("rule B: its change to Oct gives the desk's for all 1 people",
                           found["_detail"]["own_project_sales"])
             card = hfdi_live.live_hfdi_card(book, actuals, holder, datetime.date(2026, 11, 30))
@@ -158,7 +158,7 @@ class HfdiTests(TestCase):
                                {"own_project_sales": [("seller summary", by_pf)]}), \
                 mock.patch.object(hfdi_live, "code_map", return_value={}):   # no sales code
             found = hfdi_live.proof(book, actuals, 2026)
-            self.assertTrue(found["own_project_sales"][2])       # by PF
+            self.assertTrue(found["own_project_sales"]["pa"][2])       # by PF
             card = hfdi_live.live_hfdi_card(book, actuals, holder, datetime.date(2026, 11, 30))
         self.assertEqual(card["perspectives"][0]["lines"][0]["ytd_actual"], 6.0)   # 5 + (6 - 5)
 
@@ -184,7 +184,7 @@ class HfdiTests(TestCase):
                                {"own_leads": [("off", off), ("right", right)]}), \
                 mock.patch.object(hfdi_live, "code_map", return_value={}):
             found = hfdi_live.proof(book, actuals, 2026)
-            self.assertEqual(found["own_leads"][0], "right")
+            self.assertEqual(found["own_leads"]["pa"][0], "right")
             card = hfdi_live.live_hfdi_card(book, actuals, holder, datetime.date(2026, 11, 30))
         self.assertIn("own_leads (right)", card["coverage_note"])
 
@@ -204,7 +204,7 @@ class HfdiTests(TestCase):
         with mock.patch.object(hfdi_live, "CANDIDATES", {"leads_followups": [("crm", src)]}), \
                 mock.patch.object(hfdi_live, "code_map", return_value={}):
             found = hfdi_live.proof(book, actuals, 2026)
-        self.assertEqual(found["leads_followups"][0], "crm")   # +0.5, the desk's change
+        self.assertEqual(found["leads_followups"]["pa"][0], "crm")   # +0.5, the desk's change
 
     def test_followups_as_the_followups_tat_report_works_them(self):
         """followups_tat_report steps 2-6: gaps since the lead's previous
@@ -240,9 +240,9 @@ class HfdiTests(TestCase):
 
         from . import hfdi_live
 
-        staff = [("Jedidah Mwangi", "Property Advisor", "Fahari", "JM1", "Property Sales"),
-                 ("Tim Lead", "Team Leader", "Fahari", "TL1", "Property Sales"),
-                 ("Other Unit", "Property Advisor", "Fahari", "OU1", "Collections")]
+        staff = [("Jedidah Mwangi", "Property Advisor", "Fahari", "JM1", "Property Sales", None, None),
+                 ("Tim Lead", "Team Leader", "Fahari", "TL1", "Property Sales", None, None),
+                 ("Other Unit", "Property Advisor", "Fahari", "OU1", "Collections", None, None)]
         sales = [("Jedidah Mwangi", "Ngong Town", "U1", datetime.date(2026, 1, 15), 5_000_000),
                  ("Jedidah Mwangi", "Ngong Town", "U2", datetime.date(2026, 3, 15), 6_000_000),
                  ("Jedidah Mwangi", "Fahari", "U3", datetime.date(2026, 3, 20), 7_000_000),
@@ -251,9 +251,11 @@ class HfdiTests(TestCase):
                  ("Jedidah Mwangi", "Fahari", "U6", datetime.date(2025, 12, 20), 1)]
 
         def rows(sql, params):
+            if "hfdi_performance_target_feedback" in sql:
+                return []
             return staff if "FROM hfdi_employee_data" in sql else sales
 
-        jm = hfdi_live._name_key("Jedidah Mwangi")
+        jm =hfdi_live._name_key("Jedidah Mwangi")
         with mock.patch.object(hfdi_live, "_rows", side_effect=rows):
             own = hfdi_live.ws_sales(2026, own=True)
             cross = hfdi_live.ws_sales(2026, own=False)
@@ -262,6 +264,55 @@ class HfdiTests(TestCase):
         self.assertEqual(cross[jm][:3], [0, 0, 1])        # Mar Ngong Town, no longer hers
         self.assertEqual(value[jm][2], 18_000_000)
         self.assertEqual(set(own), {jm})                  # team leader, other unit, 2025: out
+
+    def test_team_leaders_carry_their_projects_and_team_as_the_report_does(self):
+        """calculate_team_leader_performance: every sale of the projects a
+        team leader leads, their advisors' cross sales, the value of both
+        counted once, and the funded accounts of their team and themself.
+        Advisors and team leaders are proven apart, each on its own rule."""
+        from unittest import mock
+
+        from . import hfdi_live
+
+        staff = [("Ann Seller", "Property Advisor", "Fahari", "AS1", "Property Sales", "Tom Lead", None),
+                 ("Tom Lead", "Team Leader", "Fahari", "TL1", "Property Sales", None, None)]
+        targets_sm = [("Fahari", "Sam Manager")]
+        projects = [("Fahari", "Tom Lead", "Sam Manager"), ("Kazi", "Kim Other", "Sam Manager")]
+        sales = [("Ann Seller", "Fahari", "U1", datetime.date(2026, 3, 1), 10),   # own project
+                 ("Ann Seller", "Kazi", "U2", datetime.date(2026, 3, 2), 20),     # cross sale
+                 ("Tom Lead", "Fahari", "U3", datetime.date(2026, 4, 1), 30)]
+        accounts = [("AS1", datetime.date(2026, 5, 1), 100, 0), ("TL1", datetime.date(2026, 5, 2), 0, 5),
+                    ("AS1", datetime.date(2026, 5, 3), 0, 0)]                     # unfunded
+
+        def rows(sql, params):
+            if "t.team_leader" in sql:
+                return projects
+            if "t.sales_manager FROM" in sql:
+                return targets_sm
+            if "FROM hfdi_employee_data" in sql and "staff_unit" in sql:
+                return staff
+            if "daily_sales_accounts_with_cto" in sql:
+                return accounts
+            return sales
+
+        tom, ann = hfdi_live._name_key("Tom Lead"), hfdi_live._name_key("Ann Seller")
+        with mock.patch.object(hfdi_live, "_rows", side_effect=rows):
+            own = hfdi_live.ws_team_sales(2026, "tl", "own")
+            cross = hfdi_live.ws_team_sales(2026, "tl", "cross")
+            value = hfdi_live.ws_team_sales(2026, "tl", "value")
+            acc = hfdi_live.ws_accounts(2026, "tl")
+            acc_pa = hfdi_live.ws_accounts(2026)
+        self.assertEqual(own[tom][3], 2)        # U1 + U3, the projects he leads
+        self.assertEqual(cross[tom][2], 1)      # U2, Ann's cross sale
+        self.assertEqual(value[tom][3], 60)     # 10 + 20 + 30, U1 once though he is both
+        self.assertEqual(acc[tom][4], 2)        # Ann's funded + his own
+        self.assertEqual(acc_pa, {ann: [0.0] * 4 + [1.0] * 8})
+
+        class H:
+            def __init__(self, role):
+                self.role = role
+        self.assertEqual([hfdi_live.role_group(H(r)) for r in
+                          ("Property Advisor", "Team Leader", "Sales Manager")], ["pa", "tl", "sm"])
 
     def test_code_map_does_not_trust_the_active_flag(self):
         from unittest import mock
