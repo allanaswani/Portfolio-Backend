@@ -810,6 +810,24 @@ class EmployeeRosterListView(generics.GenericAPIView):
             # previous_role is overlay-only (captured by admins); blank otherwise.
             row["previous_role"] = ov.get("previous_role") or ""
 
+        # Employed or not, by HR: an exit date means exited unless a later
+        # Employee Listing still has the person; otherwise HR's latest listing
+        # decides (apps.hfdi.roster). The roster's own exit flag is only set by
+        # an "exits" sheet, so on its own it keeps leavers "active".
+        try:
+            from apps.hfdi.roster import Roster
+
+            hr = Roster()
+        except Exception:  # noqa: BLE001 - fall back to the exit flag
+            hr = None
+        for row in rows:
+            pf = row.get("staff_id")
+            if hr is None or not str(pf or "").isdigit():
+                row["hr_active"], row["hr_status"] = None, None
+                continue
+            state, why, _when = hr.status(int(pf), row.get("staff_exit_date"))
+            row["hr_active"], row["hr_status"] = state, why
+
         page = self.paginate_queryset(rows)
         if page is not None:
             return self.get_paginated_response(page)

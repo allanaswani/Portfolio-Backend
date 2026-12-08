@@ -247,7 +247,7 @@ def read_sheets(upload, listing=None):
     sheets = pd.read_excel(upload, sheet_name=None, engine=engine, dtype={"grade": "str"})
     out = {}
     for sheet, frame in sheets.items():
-        as_of = _listing_date(frame)
+        as_of = _listing_date(frame, getattr(upload, "name", ""))
         frame = _listing_from_titled(frame)
         if _is_listing(frame):
             out[SHEET_FULL_LIST] = listing_to_full_list(frame)
@@ -260,20 +260,34 @@ def read_sheets(upload, listing=None):
     return out
 
 
-def _listing_date(frame):
-    """The "Date : 20-Nov-2026" Aruti prints above the heading → date, or
-    today when the file carries none (the listing is current staff)."""
+_MONTHS = {m: i for i, m in enumerate(
+    ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"), 1)}
+
+
+def _listing_date(frame, filename=""):
+    """The "Date : 20-Nov-2026" Aruti prints above the heading → date; else
+    the month in the file's name ("Employee_Listing_Report-Oct 2026.xls" →
+    31 Oct 2026); else today (the listing is current staff)."""
+    import calendar
+
     from .hr_reports import _DATE, _date
 
     cells = [str(c) for c in frame.columns]
     for i in range(min(15, len(frame))):
         cells += [str(v) for v in frame.iloc[i].tolist()]
     for i, text in enumerate(cells):
-        if text.strip().lower().startswith("date"):
+        low = " ".join(text.lower().split())
+        # Aruti's "Date : 20-Nov-2026" line - not the "Date Hired" heading.
+        if low.startswith("date :") or low.startswith("date:") or low == "date":
             for probe in (text, cells[i + 1] if i + 1 < len(cells) else ""):
                 found = _DATE.search(probe)
                 if found and _date(found.group(1)):
                     return _date(found.group(1))
+    named = re.search(r"(?<![a-z])(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*"
+                      r"[\s_\-.]*(20\d\d)", str(filename or "").lower())
+    if named:
+        year, month = int(named.group(2)), _MONTHS[named.group(1)]
+        return date(year, month, calendar.monthrange(year, month)[1])
     return date.today()
 
 

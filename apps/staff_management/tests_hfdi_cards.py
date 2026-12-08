@@ -377,6 +377,12 @@ class HfdiTests(TestCase):
                                [None, None, None]],
                               columns=["Printed By : x", "u1", "u2"])
         self.assertEqual(_listing_date(titled), datetime.date(2026, 11, 20))
+        # HR's Oct export has no "Date :" line, only the heading ("Date Hired"
+        # is not it): the month in the file's name, its last day.
+        plain = pd.DataFrame([[415, "George Mburu", "02-Jan-1991"]],
+                             columns=["Employee Code", "Employee Name", "Date Hired"])
+        self.assertEqual(_listing_date(plain, "Employee_Listing_Report-Oct 2026.xls"),
+                         datetime.date(2026, 10, 31))
         body = pd.DataFrame([[4122.0, "Linda Makena", pd.Timestamp("2024-02-01"), float("nan")]],
                             columns=["Employee Code", "Employee Name", "Date Hired", "Email"])
         self.assertEqual(listing_snapshot_rows(body),
