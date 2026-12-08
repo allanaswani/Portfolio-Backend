@@ -38,7 +38,7 @@ class Command(BaseCommand):
         from apps.staff_management.live_scorecard import name_tokens
 
         coded = sum(1 for h in people if frozenset(name_tokens(h.name)) in codes)
-        self.stdout.write(f"HFDI {year}, the desk's month {run}: {coded} of {len(people)} "
+        self.stdout.write(f"HFCB-Properties {year}, the desk's month {run}: {coded} of {len(people)} "
                           f"people matched to a sales code on hfdi_employee_data")
         for sheet in hfdi_live.CANDIDATES:
             state = "LIVE" if found.get(sheet) else "desk's figure"

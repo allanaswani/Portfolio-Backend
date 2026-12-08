@@ -198,7 +198,7 @@ HFDI_ROLE_SHEETS = {
     "Collections Officer - Tenant Purchase Scheme": "Collections_Officer",
 }
 HFDI_ROLE_CODES = {s: "hfdi_" + s.lower() for s in HFDI_ROLE_SHEETS.values()}
-HFDI_ROSTER = "the HFDI master scorecard workbook"
+HFDI_ROSTER = "the HFCB-Properties master scorecard workbook"
 #: Its tables: read as values. The List is staff_list; Constants is mapping.
 HFDI_TABLE_SHEETS = ("staff_list", "targets", "mapping", "Monthly_Summ")
 #: Scorecard_Actual_Template_2026.xlsx: A staff_id, B name, C role, D
@@ -343,7 +343,7 @@ SPECS = {
     # year. Template rows: A staff_id, B name, E..P January..December.
     HFDI: Spec(
         book=HFDI,
-        label="HFDI master",
+        label="HFCB-Properties master",
         marker="Property_Advisor",
         role_sheets=HFDI_ROLE_SHEETS,
         role_codes=HFDI_ROLE_CODES,
@@ -360,7 +360,7 @@ SPECS = {
               "score": 8, "weighted": 9, "feed": 12},
         summaries=(("Monthly_Summ", 5, 0, 4),),
         files=("hfdi_scorecards", "hfdi_actuals"),
-        source="the HFDI master scorecard workbook",
+        source="the HFCB-Properties master scorecard workbook",
         template_first_month=4,
         cap_to_run_month=True,
     ),
@@ -4406,7 +4406,7 @@ def _live_card(sales_code, engine_card, as_at):
                 live = None
             if live is not None:
                 return live
-        title = "Institutional Banking" if spec.book == IB else "HFDI"
+        title = "Institutional Banking" if spec.book == IB else "HFCB-Properties"
         return {"has_card": False, "reason": f"{spec.book}_month_not_loaded",
                 "sales_code": code.upper(),
                 "detail": (f"Your {as_at:%B %Y} {title} card fills in when the "
@@ -4935,11 +4935,11 @@ def _live_card(sales_code, engine_card, as_at):
 
             proven_feed = (feeds_live.get(_key(wl["feed"])) or {}).get(0)
             hfdi = reader(proven_feed) if proven_feed is not None else None
-            hfdi_how = "HFDI sales" if hfdi is not None else None
+            hfdi_how = "HFCB-Properties sales" if hfdi is not None else None
             if hfdi is None:
                 hfdi = _get_template(template_live, wl["feed"], code, month, 0, person)
                 if _num(hfdi) and wl["row"] in carried:
-                    hfdi_how = (f"HFDI sales to "
+                    hfdi_how = (f"HFCB-Properties sales to "
                                 f"{datetime.date(as_at.year, carried[wl['row']], 1):%b %Y} "
                                 f"(the desk's figure)")
             afh_units, afh_value, mapped = _afh_property_ytd(
@@ -4955,7 +4955,7 @@ def _live_card(sales_code, engine_card, as_at):
                     written[wl["row"]] = value
                     carried.pop(wl["row"], None)
                     measured[wl["row"]] = (
-                        f"{hfdi_how or 'HFDI sales'} plus {afh_units} affordable-"
+                        f"{hfdi_how or 'HFCB-Properties sales'} plus {afh_units} affordable-"
                         f"housing application{'s' if afh_units != 1 else ''} at "
                         f"{holder.branch} (AFH Applications report), to "
                         f"{as_at:%d %b %Y}")
