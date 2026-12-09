@@ -84,6 +84,41 @@ class Command(BaseCommand):
             if reader == "NO READER":
                 w(f"  {'':48} {'':7}  header {[str(x)[:14] for x in grid[0][:first]]} "
                   f"row {[str(x)[:20] for x in grid[r][:first]]}")
+        self.formulas(book, actuals, spec, run, h)
+
+    def formulas(self, book, actuals, spec, run, h):
+        """Every scored row of the card: its cells' values and the actual,
+        YTD-target and score formulas (the evaluator's tokens), and the
+        figure each template sheet the row names holds for this person in
+        November with the live card's fill - why a line reads what it does."""
+        import json
+
+        from apps.staff_management import hfdi_live
+
+        w = self.stdout.write
+        card = book["cards"].get(h.sheet) or {}
+        cols = spec.cols
+        first = spec.template_first_month
+        w("\n== Formulas, row by row (actual / ytd target / score)")
+        for r, row in enumerate(card.get("grid") or []):
+            wt = row[cols["weight"]] if len(row) > cols["weight"] else None
+            if not _num(wt):
+                continue
+            text = " | ".join(str(row[c])[:40] for c in (cols["measure"], cols["initiative"])
+                              if c is not None and len(row) > c and row[c])
+            w(f"\n  row {r + 1}: {text}")
+            w(f"    values: " + " ".join(_fmt(v) for v in row[:cols['feed'] + 1]))
+            for name in ("actual", "ytd", "score"):
+                tokens = card.get("f", {}).get(f"{r},{cols[name]}")
+                w(f"    {name:6} {json.dumps(tokens, default=str)[:600] if tokens else '(typed value)'}")
+        w("\n== Every template sheet: this person's row, Jan..Dec")
+        for sheet, grid in actuals.items():
+            r = hfdi_live._person_rows(grid, h, first)
+            if r is None:
+                continue
+            vals = [grid[r][first + m] if len(grid[r]) > first + m else None for m in range(12)]
+            if any(_num(v) for v in vals):
+                w(f"  {sheet:28} " + " ".join(f"{_fmt(v):>10}" for v in vals))
 
     def handle(self, *args, **o):
         from apps.staff_management import hfdi_live
