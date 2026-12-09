@@ -687,6 +687,139 @@ def _tat_series(field, ytd):
     return fn
 
 
+# ── Collections by RM: projects_weekly_collections_report.py ────────────────
+# The report gives each project an rm off the active targets
+# (hfdi_performance_target_feedback.is_active, project name off
+# hfdi_crm_projects) and merges it on to every unit and every payment by
+# project name - so a project with two active target rows counts twice, as
+# the report's merge does. It plots each RO's trend (June Muthoni, Lucy
+# Gathoni, Doris Muriithi, Sophie Kibuchi) off the VERIFIED daily payments.
+
+_PAID = [f"{m}_paid_amount" for m in
+         ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")]
+
+
+def _project_rms():
+    return [(str(p).strip(), rm) for p, rm in _rows(
+        "SELECT crm.project_name, targets.rm FROM hfdi_performance_target_feedback targets "
+        "LEFT JOIN hfdi_crm_projects crm ON crm.project_id = targets.project_id "
+        "WHERE targets.is_active = TRUE", []) if p and rm and str(rm).strip()]
+
+
+def _running(series):
+    out, total = [], 0.0
+    for v in series:
+        total += v
+        out.append(total)
+    return out
+
+
+def collections_inventory(year, sold_only=False):
+    """The year's collections to date per RM off the inventory table's
+    jan..dec_paid_amount (this year's columns): every unit of the RM's
+    projects (project_monthly_collections_value), or sold units only
+    (perc_paid > 0, rm_collections_rate_summary)."""
+    if year != datetime.date.today().year:
+        return {}
+    cols = ", ".join(f"COALESCE({c}, 0)" for c in _PAID)
+    where = " WHERE perc_paid > 0" if sold_only else ""
+    by_project = {}
+    for row in _rows(f"SELECT project_name, {cols} FROM hfdi_projects_inventory_sales_data{where}", []):
+        if row[0]:
+            p = by_project.setdefault(str(row[0]).strip(), [0.0] * 12)
+            for i in range(12):
+                p[i] += float(row[1 + i] or 0)
+    out = {}
+    for project, rm in _project_rms():
+        months = by_project.get(project)
+        if months:
+            mine = out.setdefault(_name_key(rm), [0.0] * 12)
+            for i in range(12):
+                mine[i] += months[i]
+    return {k: _running(v) for k, v in out.items()}
+
+
+def collections_verified(year):
+    """The year's collections to date per RM off the daily payments,
+    verified = 'YES' (plot_collections_trend), by paid_month."""
+    rms = {}
+    for project, rm in _project_rms():
+        rms.setdefault(project, []).append(rm)
+    out = {}
+    for project, when, amount in _rows(
+            f"SELECT project_name, {_DATE.format(c='paid_month')}, COALESCE(paid_amount, 0) "
+            f"FROM hfdi_projects_daily_collections_data WHERE verified = 'YES'", []):
+        if not isinstance(when, datetime.date) or when.year != year:
+            continue
+        for rm in rms.get(str(project or "").strip(), ()):
+            out.setdefault(_name_key(rm), [0.0] * 12)[when.month - 1] += float(amount or 0)
+    return {k: _running(v) for k, v in out.items()}
+
+
+# ── Case TAT: case_manager_daily_report.py ───────────────────────────────────
+
+def _when(text):
+    if not text:
+        return None
+    try:
+        return datetime.datetime.fromisoformat(str(text).strip()[:19])
+    except ValueError:
+        return None
+
+
+def _cases():
+    """The report's one row per case: rows sorted by case and date logged,
+    each column's last value that is not blank (groupby.last); the agent is
+    the last handler. Closed = RESOLVED/CLOSED; closed on last_action_date,
+    else date_stamp, never before the date logged → [(agent, logged, closed)]."""
+    by_case = {}
+    for case, handler, authored, stamp, action, state in _rows(
+            "SELECT case_id, case_handler, date_authored::text, date_stamp::text, "
+            "last_action_date::text, case_state FROM properties_crm_case_manager_cases_data", []):
+        by_case.setdefault(case, []).append(
+            (_when(authored), handler, _when(stamp), _when(action), state))
+    out = []
+    for rows in by_case.values():
+        rows.sort(key=lambda r: (r[0] is None, r[0] or datetime.datetime.min))
+
+        def last(i):
+            return next((r[i] for r in reversed(rows) if r[i] not in (None, "")), None)
+
+        logged, handler, stamp, action, state = (last(i) for i in range(5))
+        if not logged or not handler:
+            continue
+        closed = None
+        if str(state or "").strip().upper() in ("RESOLVED", "CLOSED"):
+            closed = action or stamp
+            if closed and closed < logged:
+                closed = logged
+        out.append((handler, logged, closed))
+    return out
+
+
+def case_tat_hours(ytd):
+    """Average hours to close (the report's Avg TAT in hours, for the
+    card's 48-hour target) of the agent's cases CLOSED in the month - or in
+    the year to the month - by the agent's name."""
+    def fn(year):
+        acc = {}
+        for handler, logged, closed in _cases():
+            if closed and closed.year == year:
+                acc.setdefault(_name_key(handler), {}).setdefault(closed.month, []).append(
+                    (closed - logged).total_seconds() / 3600)
+        out = {}
+        for k, months in acc.items():
+            series = []
+            for m in range(1, 13):
+                pool = [h for mm, hs in months.items() if (mm <= m if ytd else mm == m) for h in hs]
+                # Not the report's 1-dp days: the desk's Oct 425.30 h is
+                # 17.72 days, which 1-dp days x 24 (424.8) cannot give.
+                series.append(sum(pool) / len(pool) if pool else None)
+            out[k] = series
+        return out
+    return fn
+
+
 # ── People and Culture: HR's training return and Aruti's leave report ────────
 
 def training_hours(year):
@@ -727,6 +860,10 @@ def _for(group, fn):
 def role_group(holder):
     """The report's role for a card holder, off the List's role."""
     role = str(getattr(holder, "role", "") or "").lower()
+    # Relationship Officers (Collections) are not advisors: their TAT is the
+    # case manager report's, not the leads follow-ups' (9 Dec 2026).
+    if "relationship officer" in role:
+        return "ro"
     if "team leader" in role:
         return "tl"
     if "sales manager" in role:
@@ -791,7 +928,18 @@ CANDIDATES = {
         (f"leads follow-ups ({_WS})", _for("pa", lambda y: ws_followups(y))),
         (f"team's follow-ups ({_WS}, team leader)", _for("tl", lambda y: ws_team_followups(y))),
         ("follow-ups by staff (follow-ups TAT report)", _by_name(leads_followups))],
+    "collections_value": [
+        ("verified payments on the RM's projects, year to date (weekly collections report)",
+         _by_name(collections_verified)),
+        ("paid amounts on the RM's projects' units, year to date (weekly collections report)",
+         _by_name(collections_inventory)),
+        ("paid amounts on the RM's projects' sold units, year to date (weekly collections report)",
+         _by_name(lambda y: collections_inventory(y, sold_only=True)))],
     "tat": [
+        ("average hours to close the agent's cases, the month (case manager report)",
+         _level(_for("ro", case_tat_hours(ytd=False)))),
+        ("average hours to close the agent's cases, year to date (case manager report)",
+         _level(_for("ro", case_tat_hours(ytd=True)))),
         ("average hours to first follow-up, the month (follow-ups TAT report)",
          _level(_by_name(_tat_series("first", ytd=False)))),
         ("average hours to first follow-up, year to date (follow-ups TAT report)",
@@ -928,11 +1076,15 @@ def proof(book, actuals, year):
             r = _person_rows(grid, h, first)
             if r is None or not run or run < 2:
                 continue
-            row = grid[r]
-            now = row[first + run - 1] if len(row) > first + run - 1 else None
-            before = row[first + run - 2] if len(row) > first + run - 2 else None
-            if _num(now):
-                pairs.append((h, float(now), float(before) if _num(before) else 0.0))
+            # The desk's latest figure for the person: its own month where the
+            # desk left later months blank (June Muthoni's collections_value:
+            # Feb, Mar, May only), compared at that month.
+            at = desk_month(grid[r], first, run)
+            if at:
+                row = grid[r]
+                now = row[first + at - 1]
+                before = row[first + at - 2] if at > 1 and len(row) > first + at - 2 else None
+                pairs.append((h, float(now), float(before) if _num(before) else 0.0, at))
         if not pairs:
             chosen[sheet], detail[sheet] = None, "nobody on it with a figure"
             continue
@@ -955,7 +1107,17 @@ def proof(book, actuals, year):
     return chosen
 
 
-_GROUP_NAMES = {"pa": "advisors", "tl": "team leaders", "sm": "sales managers"}
+def desk_month(row, first, run):
+    """The last month up to the desk's month with a figure in this template
+    row → 1..12, or None."""
+    for m in range(run, 0, -1):
+        if len(row) > first + m - 1 and _num(row[first + m - 1]):
+            return m
+    return None
+
+
+_GROUP_NAMES = {"pa": "advisors", "tl": "team leaders", "sm": "sales managers",
+                "ro": "relationship officers"}
 
 
 def _prove(sheet, group, pairs, candidates, year, run, codes, detail):
@@ -1012,7 +1174,9 @@ def _each_rule(sheet, group, pairs, candidates, year, run, codes, detail, tries)
             tries.append(f"{label}: not read ({type(exc).__name__}: {str(exc)[:120]})")
             continue
         moved, ok = [], []
-        for h, now, before in pairs:
+        for pair in pairs:
+            h, now, before = pair[:3]
+            at = pair[3] if len(pair) > 3 else run      # the person's latest desk month
             key = source_key(fn, h, codes)
             if not key:
                 continue
@@ -1021,18 +1185,18 @@ def _each_rule(sheet, group, pairs, candidates, year, run, codes, detail, tries)
             if level:
                 # A rate or average: the desk's own month figure against
                 # the source's (a person the source lacks reads None).
-                got = series[run - 1] if series else None
+                got = series[at - 1] if series else None
                 moved.append((shown, now, got, now))
                 if got is not None and abs(now - got) <= max(abs(now) * TOLERANCE, 0.0005):
                     ok.append((shown, now))
             else:
                 series = series or [0] * 12
-                change = series[run - 1] - series[run - 2]
+                change = series[at - 1] - (series[at - 2] if at > 1 else 0)
                 moved.append((shown, now - before, change, now))
                 slack = max(0.5, abs(now) * TOLERANCE)
                 # The desk's change, or - where the desk's previous month
                 # was off - its year to date.
-                if abs((now - before) - change) <= slack or abs(now - series[run - 1]) <= slack:
+                if abs((now - before) - change) <= slack or abs(now - series[at - 1]) <= slack:
                     ok.append((shown, now - before))
         if not moved:
             tries.append(f"{label}: nobody on it has a key the source carries")
@@ -1053,8 +1217,8 @@ def _each_rule(sheet, group, pairs, candidates, year, run, codes, detail, tries)
 
 
 def proof_cache_key(year, run):
-    # v7: (label, source, flags, reproduced, proven) - the rest run on, guarded.
-    return f"hfdi_live_proof:v7:{year}:{run}"
+    # v8: + collections/case TAT, relationship officers, each person's own desk month.
+    return f"hfdi_live_proof:v8:{year}:{run}"
 
 
 def live_hfdi_card(book, actuals, holder, as_at):
@@ -1109,7 +1273,10 @@ def live_hfdi_card(book, actuals, holder, as_at):
         mine = proven and shown in matched
         grid = filled.get(sheet) or []
         r = _person_rows(grid, holder, first)
-        if r is None or not _num(grid[r][first + run - 1]):
+        # The person's latest desk figure - October, or the last month the
+        # desk filled (June Muthoni's collections: May).
+        at = desk_month(grid[r], first, run) if r is not None else None
+        if not at:
             continue
         if _flag(fn, "level"):
             # A rate or average is the source's own figure for the month.
@@ -1118,11 +1285,11 @@ def live_hfdi_card(book, actuals, holder, as_at):
                 continue
         else:
             months = src.get(key) or [0.0] * 12
-            value = grid[r][first + run - 1] + months[month - 1] - months[run - 1]
+            value = grid[r][first + at - 1] + months[month - 1] - months[at - 1]
         if not mine:
             if carried_card is None:
                 carried_card = wc.compute(book, copy.deepcopy(filled), holder, month)
-            ran_on[sheet] = (r, label)
+            ran_on[sheet] = (r, label, grid[r][first + month - 1])
         grid[r][first + month - 1] = value
         live.append(f"{sheet} ({label})" if mine
                     else f"{sheet} ({label}, run on from the desk's figure)")
@@ -1138,9 +1305,8 @@ def live_hfdi_card(book, actuals, holder, as_at):
             was = before.get(wc._key(ln["feed"]))
             if (sheet and _num(ln.get("score")) and _num(was)
                     and ln["score"] < was - 1e-9):
-                r, label = ran_on.pop(sheet)
-                grid = filled[sheet]
-                grid[r][first + month - 1] = grid[r][first + run - 1]
+                r, label, carried = ran_on.pop(sheet)
+                filled[sheet][r][first + month - 1] = carried
                 live.remove(f"{sheet} ({label}, run on from the desk's figure)")
                 live_sheets.remove(sheet)
                 held.append(sheet)
@@ -1169,7 +1335,7 @@ def live_hfdi_card(book, actuals, holder, as_at):
 
     relabel(payload, live_sheets, when)
     say_what_each_line_is(payload, actuals, holder, run, when,
-                          {s: label for s, (_r, label) in ran_on.items()})
+                          {s: v[1] for s, v in ran_on.items()})
     return payload
 
 

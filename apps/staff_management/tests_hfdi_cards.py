@@ -175,6 +175,68 @@ class HfdiTests(TestCase):
                               line["as_at"])
         cache.clear()
 
+    def test_relationship_officer_collections_and_case_tat_as_the_reports_work_them(self):
+        """projects_weekly_collections_report: an RM's collections are the
+        verified payments on the projects whose active target names them;
+        case_manager_daily_report: an agent's TAT is the mean time to close
+        of the cases closed in the month (last handler, last non-blank
+        values, closed on last_action_date else date_stamp)."""
+        from unittest import mock
+
+        from . import hfdi_live
+
+        def rows(sql, params):
+            if "hfdi_performance_target_feedback" in sql:
+                return [("Fahari", "June Muthoni"), ("Kazi", "Other Rm")]
+            if "hfdi_projects_daily_collections_data" in sql:
+                return [("Fahari", datetime.date(2026, 2, 3), 100),
+                        ("Fahari", datetime.date(2026, 5, 3), 50),
+                        ("Kazi", datetime.date(2026, 5, 3), 7),
+                        ("Fahari", datetime.date(2025, 12, 3), 999)]
+            if "properties_crm_case_manager_cases_data" in sql:
+                return [(1, "Someone", "2026-10-01 00:00:00", None, None, "OPEN"),
+                        (1, "June Muthoni", "2026-10-02 00:00:00", None,
+                         "2026-10-03 00:00:00", "RESOLVED"),           # 24 h, last handler June
+                        (2, "June Muthoni", "2026-10-10 00:00:00", "2026-10-13 00:00:00",
+                         None, "CLOSED"),                               # 72 h off date_stamp
+                        (3, "June Muthoni", "2026-10-10 00:00:00", None, None, "OPEN")]
+            return []
+
+        june = hfdi_live._name_key("June Muthoni")
+        with mock.patch.object(hfdi_live, "_rows", side_effect=rows):
+            got = hfdi_live.collections_verified(2026)
+            tat = hfdi_live.case_tat_hours(ytd=False)(2026)
+        self.assertEqual(got[june][:5], [0, 100, 100, 100, 150])
+        self.assertEqual(tat[june][9], 48.0)          # (24 + 72) / 2
+
+        class H:
+            role = "Relationship Officer"
+        self.assertEqual(hfdi_live.role_group(H()), "ro")
+
+    def test_a_desk_that_stopped_filling_runs_on_from_its_last_figure(self):
+        """June Muthoni's collections_value: the desk filled Feb, Mar and May
+        only; the card ran 0. Now: the desk's May figure plus the source's
+        movement since."""
+        from unittest import mock
+
+        from django.core.cache import cache
+
+        from . import hfdi_live
+
+        cache.clear()
+        self.addCleanup(cache.clear)
+        book = wc.read_hfdi(master())
+        actuals = wc.read_actuals(io.BytesIO(template()))
+        row = actuals["own_project_sales"][1]
+        for m in range(6, 11):                        # Jun..Oct blank; May = 2.5
+            row[3 + m] = None
+        holder = next(h for h in wc.holders(book) if h.sales_code == "101")
+        src = hfdi_live._by_pf(lambda y: {"101": [0] * 4 + [1, 1, 2, 2, 3, 3, 4, 4]})
+        with mock.patch.object(hfdi_live, "CANDIDATES", {"own_project_sales": [("report", src)]}), \
+                mock.patch.object(hfdi_live, "code_map", return_value={}):
+            card = hfdi_live.live_hfdi_card(book, actuals, holder, datetime.date(2026, 11, 30))
+        self.assertEqual(card["perspectives"][0]["lines"][0]["ytd_actual"], 5.5)   # 2.5 + (4 - 1)
+
     def test_a_line_with_no_desk_figure_does_not_claim_one(self):
         """June Muthoni's card (9 Dec 2026): a 0 the desk never entered was
         labelled "the desk's October figure"."""
