@@ -4942,23 +4942,33 @@ def _live_card(sales_code, engine_card, as_at):
                     hfdi_how = (f"HFCB-Properties sales to "
                                 f"{datetime.date(as_at.year, carried[wl['row']], 1):%b %Y} "
                                 f"(the desk's figure)")
+            from .live_scorecard import entered_property_sales
+
             afh_units, afh_value, mapped = _afh_property_ytd(
                 code, holder.name, as_at.year, branch=holder.branch, up_to=as_at)
             afh = afh_units if _key(wl["feed"]) == "plotsalesvolume" else afh_value
-            if mapped and afh and _num(hfdi):
+            afh = afh if mapped else 0
+            # Sales entered on Figures to load by the branch's staff (auction,
+            # facilitated - on no feed).
+            ent_units, ent_value, _l, _e = entered_property_sales(
+                year=as_at.year, up_to=as_at, branch=holder.branch)
+            ent = ent_units if _key(wl["feed"]) == "plotsalesvolume" else ent_value
+            if (afh or ent) and _num(hfdi):
                 prior[wl["row"]] = (wl["feed"], 0, _get_template(
                     template_live, wl["feed"], code, month, 0, person))
-                value = float(hfdi) + float(afh)
+                value = float(hfdi) + float(afh) + float(ent)
                 if _put_template(template_live, wl["feed"], code, month,
                                  value, 0, person):
                     live_rows.add(wl["row"])
                     written[wl["row"]] = value
                     carried.pop(wl["row"], None)
                     measured[wl["row"]] = (
-                        f"{hfdi_how or 'HFCB-Properties sales'} plus {afh_units} affordable-"
-                        f"housing application{'s' if afh_units != 1 else ''} at "
-                        f"{holder.branch} (AFH Applications report), to "
-                        f"{as_at:%d %b %Y}")
+                        f"{hfdi_how or 'HFCB-Properties sales'} plus {afh_units if mapped else 0} "
+                        f"affordable-housing application{'s' if afh_units != 1 else ''} at "
+                        f"{holder.branch} (AFH Applications report)"
+                        + (f" plus {ent_units} sale{'s' if ent_units != 1 else ''} entered "
+                           f"by Administration" if ent_units else "")
+                        + f", to {as_at:%d %b %Y}")
                     continue
         if (spec.book == BACK_OFFICE
                 and (feeds_live.get(_key(wl["feed"])) or {}).get("kind")

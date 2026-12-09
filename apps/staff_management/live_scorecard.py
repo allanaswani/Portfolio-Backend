@@ -1409,6 +1409,49 @@ def _property_sales_ytd(staff_name, year, sales_code="", staff_pf=""):
     return (int(units or 0), float(value or 0), bool(ever), latest, near)
 
 
+#: Property sales no feed carries, entered by Administration on Figures to
+#: load (Dec 2026): Hannah Muthoni's auction sale (Karuku Court, 13.55m),
+#: Charline Audrey's facilitated Bongo Gardens plot. Kept as a stored file
+#: {SALES CODE: [entry, ...]} like proration - no table, no migration.
+PROPERTY_ENTRIES = "property_sales_entered"
+
+
+def entered_property_sales(sales_code="", year=None, up_to=None, branch=""):
+    """Entered property sales → (units, value, latest date, entries): the
+    person's (by sales code), or - with ``branch`` - every entry whose
+    person's branch is that branch, for a branch manager's card. Sold in
+    ``year``, on or before ``up_to``."""
+    from . import workbook_cards as wc
+
+    try:
+        stored = wc.saved(PROPERTY_ENTRIES) or {}
+    except Exception:  # noqa: BLE001 - no entries store: nothing entered
+        return 0, 0.0, None, []
+    code = (sales_code or "").strip().upper()
+    want = _afh_branch_key(branch) if branch else None
+    picked = []
+    for owner, rows in stored.items():
+        for e in rows or []:
+            try:
+                sold = datetime.date.fromisoformat(str(e.get("date"))[:10])
+            except ValueError:
+                continue
+            if year and sold.year != year:
+                continue
+            if up_to and sold > up_to:
+                continue
+            if want is not None:
+                if _afh_branch_key(e.get("branch")) != want:
+                    continue
+            elif owner.upper() != code:
+                continue
+            picked.append(dict(e, sold=sold))
+    units = len(picked)
+    value = sum(float(e.get("amount") or 0) for e in picked)
+    latest = max((e["sold"] for e in picked), default=None)
+    return units, value, latest, picked
+
+
 #: Statuses the bank's AFH Applications report does not count as submitted
 #: (``afh_applications.py``: ``submitted = status not in cancelled/declined``).
 AFH_NOT_SUBMITTED = {"cancelled", "declined"}
@@ -2489,8 +2532,12 @@ def live_actuals(sales_code, staff_name="", staff_pf="", branch="",
         afh_units, afh_value, mapped = _afh_property_ytd(
             sales_code, staff_name, year, staff_pf=staff_pf,
             branch=afh_branch)
+        # Sales no feed carries (auction, facilitated), entered on Figures to
+        # load - the person's own, or the branch's on a branch manager's card.
+        ent_units, ent_value, ent_latest, _ = entered_property_sales(
+            sales_code, year, up_to=as_at, branch=afh_branch)
 
-        if not on_return and not mapped:
+        if not on_return and not mapped and not ent_units:
             # Absent from all three. That used to be reported as "no figure",
             # on the ground that a name spelt differently reads the same as
             # somebody who sold nothing. It is time to be less cautious,
@@ -2539,14 +2586,17 @@ def live_actuals(sales_code, staff_name="", staff_pf="", branch="",
             return {"property_units": _figure(0.0, monthly, label),
                     "property_value": _figure(0.0, monthly, label)}
 
-        units = (hfdi_units or 0) + afh_units
-        value = (hfdi_value or 0) + afh_value
-        at = latest or monthly
+        units = (hfdi_units or 0) + afh_units + ent_units
+        value = (hfdi_value or 0) + afh_value + ent_value
+        at = latest or ent_latest or monthly
         where = " and ".join(
             part for part in (
                 "HFDI sales" if on_return else "",
                 (f"affordable housing ({branch} branch)" if afh_branch
-                 else "affordable housing") if mapped else "") if part)
+                 else "affordable housing") if mapped else "",
+                (f"{ent_units} sale{'s' if ent_units != 1 else ''} entered by "
+                 f"Administration (not on the CRM or Boma Yangu)") if ent_units else "")
+            if part)
         label = f"{where}, as at {at.day} {at:%b %Y}"
         return {"property_units": _figure(units, at, label),
                 "property_value": _figure(value, at, label)}
