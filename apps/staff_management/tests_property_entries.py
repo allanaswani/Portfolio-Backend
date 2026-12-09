@@ -53,6 +53,39 @@ class EnteredPropertySalesTests(TestCase):
         self.assertIn("entered by Administration", got["property_units"]["as_at_label"])
 
 
+class PropertySaleCommandTests(TestCase):
+    def test_dry_run_apply_repeat_list_remove(self):
+        from io import StringIO
+
+        from django.core.management import CommandError, call_command
+
+        person = SimpleNamespace(name="Hannah Muthoni", branch="Upper Hill")
+        with mock.patch("apps.staff_management.live_scorecard.resolve_person",
+                        lambda code: person if code == "HM1001" else None), \
+                mock.patch("apps.staff_management.live_scorecard.roster_row", lambda c: None), \
+                mock.patch("apps.staff_management.live_scorecard.pf_for", lambda c, r: "1001"), \
+                mock.patch("apps.staff_management.management.commands.card_doctor._by_name",
+                           lambda who: [("HM1001", "Hannah Muthoni")]):
+            args = ["Hannah Muthoni", "--property", "Karuku Court 343", "--buyer",
+                    "Victor Gitau Ndirangu", "--date", "2026-10-07", "--amount",
+                    "13,550,000", "--kind", "auction"]
+            out = StringIO()
+            call_command("property_sale", *args, stdout=out)
+            self.assertIn("Nothing saved", out.getvalue())
+            self.assertEqual(entered_property_sales("HM1001", 2026)[0], 0)
+            out = StringIO()
+            call_command("property_sale", *args, "--apply", stdout=out)
+            self.assertIn("13,550,000", out.getvalue())
+            self.assertEqual(entered_property_sales("HM1001", 2026)[:2], (1, 13_550_000))
+            with self.assertRaises(CommandError):
+                call_command("property_sale", *args, "--apply", stdout=StringIO())
+            out = StringIO()
+            call_command("property_sale", "--list", stdout=out)
+            ident = out.getvalue().split()[0]
+            call_command("property_sale", "--remove", ident, stdout=StringIO())
+            self.assertEqual(entered_property_sales("HM1001", 2026)[0], 0)
+
+
 class PropertySaleScreenTests(TestCase):
     def setUp(self):
         from django.contrib.auth.models import User
