@@ -6,7 +6,8 @@
 For each spelling with counted applications (the AFH Applications report's
 rules: one row per applicant, this year, not cancelled/declined) and no
 afh_seller_mapping row: the applications, and the staff whose name has the
-same words (a mapping row's name, or staff_employee_data). Only a spelling
+same words (a mapping row's name, staff_employee_data, or HFCB-Properties'
+hfdi_employee_data - its staff_name, or its afh_name exactly). Only a spelling
 that matches exactly one person (one PF) is linked by --apply, the way
 afh_link does it: their placeholder row (afh_name blank or '0') gets the
 spelling, else a new row on their PF. Two or no matches are listed for a
@@ -55,6 +56,22 @@ class Command(BaseCommand):
                 "staff_pf_number", "staff_name", "sales_code"):
             if pf and name:
                 people.append((str(pf), name, code or "", "staff_employee_data"))
+        # HFCB-Properties staff are not on staff_employee_data (9 Dec 2026:
+        # 69 spellings found nobody). Their own table also records a Boma
+        # Yangu name (afh_name), which nothing reads for the credit.
+        from apps.hfdi.models import HfdiEmployeeData
+
+        recorded, units = {}, {}
+        for pf, name, code, afh, unit in HfdiEmployeeData.objects.values_list(
+                "staff_pf_number", "staff_name", "sales_code", "afh_name", "staff_unit"):
+            if not pf:
+                continue
+            units[str(pf)] = unit or ""
+            if name:
+                people.append((str(pf), name, code or "", "HFCB-Properties staff"))
+            if afh and str(afh).strip():
+                recorded.setdefault(str(afh).strip().lower(), []).append(
+                    (str(pf), name or afh, code or "", "HFCB-Properties afh_name"))
 
         linked = review = 0
         write(f"\n  {len(apps)} spelling(s) with {year} applications and no mapping row\n")
@@ -63,23 +80,27 @@ class Command(BaseCommand):
             value = sum(p for _, p in rows)
             write(f"  {spelling!r}: {len(rows)} application(s), {value:,.0f}, "
                   f"{min(w for w, _ in rows):%d %b} to {max(w for w, _ in rows):%d %b}")
-            hits = [p for p in people if ls.names_agree(p[1], spelling)]
+            hits = (recorded.get(spelling.strip(), [])
+                    + [p for p in people if ls.names_agree(p[1], spelling)])
             pfs = sorted({h[0] for h in hits})
             for h in hits:
                 write(f"      match: PF {h[0]}  {h[1]!r}  {h[2]}  ({h[3]})")
             if len(pfs) != 1:
                 review += 1
                 write(self.style.WARNING(
-                    "      -> " + ("no staff with these words: decide who it is"
+                    "      -> " + ("no staff with these words (the AFH report puts them "
+                                   "under 'Others'): link by hand only if they are staff"
                                    if not pfs else f"{len(pfs)} people match: decide which")))
                 continue
             pf = pfs[0]
             code = next((h[2] for h in hits if h[2]), "")
             person = ls.resolve_person(code) if code else None
             name = next((h[1] for h in hits if h[3] == "seller mapping"), hits[0][1])
+            props = any(h[3].startswith("HFCB-Properties") for h in hits)
             action, target = afh_links.plan(
                 pf, spelling, name=name, code=code,
-                branch=(person.branch if person else ""))
+                branch=(person.branch if person else ""),
+                properties=(units.get(pf, "") if props else None))
             write(f"      -> {afh_links.describe(action, target)}")
             if o["apply"] and action != "linked":
                 afh_links.apply(action, target, spelling)

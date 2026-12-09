@@ -968,18 +968,34 @@ def _prove(sheet, group, pairs, candidates, year, run, codes, detail):
     funded), so no rule reproduces every person, and one person off used to
     keep the whole role on the desk's figure. A person is reproduced when the
     source's change to the desk's month equals the desk's change, or the
-    source's year to date equals the desk's figure. Only reproduced people
-    read live; the rest keep the desk's figure."""
-    best, tries = None, []
+    source's year to date equals the desk's figure. Reproduced people read
+    live both ways.
+
+    Everyone else runs on from the desk's figure with the same rule (the
+    best one; where none reproduced anybody whose figure moved, the one that
+    reproduced most): the desk's figure plus the source's movement since, or
+    a rate's own month figure - never scoring below the desk's figure
+    (live_hfdi_card). The same rule as every other card (11 Nov 2026): an
+    unproven figure never scores worse than the desk's. Before 9 Dec 2026
+    they kept the desk's October figure every month after."""
+    best, most, tries = None, None, []
     for result in _each_rule(sheet, group, pairs, candidates, year, run, codes, detail, tries):
         label, src, fn, matched, movers = result
         if movers and (best is None or (len(matched), movers) > (len(best[3]), best[4])):
             best = result
-    if best is None:
+        if most is None or len(matched) > len(most[3]):
+            most = result
+    if best is None and most is None:
         return None, tries
+    if best is None:
+        label, src, fn, _matched, _movers = most
+        tries.append(f"=> {label}: proven on nobody whose figure moved; runs on from "
+                     f"the desk's figure for everyone, never scoring below it")
+        return (label, src, reader_flags(fn), frozenset(), False), tries
     label, src, fn, matched, movers = best
-    tries.append(f"=> {label}: live for the {len(matched)} people it reproduces")
-    return (label, src, reader_flags(fn), frozenset(matched)), tries
+    tries.append(f"=> {label}: live for the {len(matched)} people it reproduces; the "
+                 f"rest run on from the desk's figure, never scoring below it")
+    return (label, src, reader_flags(fn), frozenset(matched), True), tries
 
 
 def _each_rule(sheet, group, pairs, candidates, year, run, codes, detail, tries):
@@ -1037,8 +1053,8 @@ def _each_rule(sheet, group, pairs, candidates, year, run, codes, detail, tries)
 
 
 def proof_cache_key(year, run):
-    # v6: proven per person - the best rule per role, live for whom it reproduces.
-    return f"hfdi_live_proof:v6:{year}:{run}"
+    # v7: (label, source, flags, reproduced, proven) - the rest run on, guarded.
+    return f"hfdi_live_proof:v7:{year}:{run}"
 
 
 def live_hfdi_card(book, actuals, holder, as_at):
@@ -1072,7 +1088,10 @@ def live_hfdi_card(book, actuals, holder, as_at):
             row[first + month - 1] = row[first + run - 1]
             rows.append(row)
         filled[sheet] = rows
-    live, live_sheets = [], []
+    import copy
+
+    carried_card = None
+    live, live_sheets, ran_on, held = [], [], {}, []
     group = role_group(holder)
     for sheet, rules in found.items():
         if sheet.startswith("_") or not rules:
@@ -1080,14 +1099,14 @@ def live_hfdi_card(book, actuals, holder, as_at):
         rule = rules.get(group)
         if not rule:
             continue
-        label, src, fn, matched = rule
+        label, src, fn, matched, proven = rule
         key = source_key(fn, holder, codes)
         if not key:
             continue
-        # Live only for a person the rule reproduced on the desk's own month.
+        # Reproduced on the desk's own month: live both ways. Anyone else
+        # runs on from the desk's figure, held below by the check after.
         shown = " ".join(sorted(key)) if isinstance(key, frozenset) else key
-        if shown not in matched:
-            continue
+        mine = proven and shown in matched
         grid = filled.get(sheet) or []
         r = _person_rows(grid, holder, first)
         if r is None or not _num(grid[r][first + run - 1]):
@@ -1097,14 +1116,36 @@ def live_hfdi_card(book, actuals, holder, as_at):
             value = (src.get(key) or [None] * 12)[month - 1]
             if value is None:
                 continue
-            grid[r][first + month - 1] = value
         else:
             months = src.get(key) or [0.0] * 12
-            grid[r][first + month - 1] = (grid[r][first + run - 1]
-                                          + months[month - 1] - months[run - 1])
-        live.append(f"{sheet} ({label})")
+            value = grid[r][first + run - 1] + months[month - 1] - months[run - 1]
+        if not mine:
+            if carried_card is None:
+                carried_card = wc.compute(book, copy.deepcopy(filled), holder, month)
+            ran_on[sheet] = (r, label)
+        grid[r][first + month - 1] = value
+        live.append(f"{sheet} ({label})" if mine
+                    else f"{sheet} ({label}, run on from the desk's figure)")
         live_sheets.append(sheet)
     card = wc.compute(book, filled, holder, month)
+    if ran_on:
+        # A rule not matched to this person's own desk figure never makes a
+        # line score lower than the desk's figure did - compared on the
+        # card's own score, so lower-is-better lines (TAT) are right too.
+        before = {wc._key(ln["feed"]): ln.get("score") for ln in carried_card["lines"]}
+        for ln in card["lines"]:
+            sheet = next((s for s in ran_on if wc._key(s) == wc._key(ln["feed"])), None)
+            was = before.get(wc._key(ln["feed"]))
+            if (sheet and _num(ln.get("score")) and _num(was)
+                    and ln["score"] < was - 1e-9):
+                r, label = ran_on.pop(sheet)
+                grid = filled[sheet]
+                grid[r][first + month - 1] = grid[r][first + run - 1]
+                live.remove(f"{sheet} ({label}, run on from the desk's figure)")
+                live_sheets.remove(sheet)
+                held.append(sheet)
+        if held:
+            card = wc.compute(book, filled, holder, month)
     record = BoScorecard(book=wc.HFDI, sales_code=holder.sales_code, staff_pf=holder.pf,
                          staff_name=holder.name, sheet=holder.sheet,
                          branch=str(holder.branch or ""), month=datetime.date(year, month, 1),
@@ -1113,12 +1154,15 @@ def live_hfdi_card(book, actuals, holder, as_at):
     when = datetime.date(year, run, 1).strftime("%B")
     if live:
         note = (f"Live: {', '.join(live)} - the desk's {when} figure plus the change in "
-                f"the properties report's own source since, each proven on the desk's "
-                f"change to {when}. Every other line is the desk's {when} figure until the "
-                f"desk's next template.")
+                f"the properties report's own source since (a rate: the source's own "
+                f"month figure). A line run on from the desk's figure is one whose rule "
+                f"did not yet give this person's own {when} figure, so it never scores "
+                f"below the desk's figure. Every other line is the desk's {when} figure.")
     else:
-        note = (f"Every line is the desk's {when} figure until the desk's next template: "
-                f"no line on this card has a source proven on the desk's own figures yet.")
+        note = f"Every line is the desk's {when} figure until the desk's next template."
+    if held:
+        note += (f" Kept at the desk's {when} figure because the live reading scores "
+                 f"lower: {', '.join(held)}.")
     payload["coverage_note"] = " ".join(x for x in (payload.get("coverage_note"), note) if x)
     payload["live"] = True
     from .ib_live import relabel

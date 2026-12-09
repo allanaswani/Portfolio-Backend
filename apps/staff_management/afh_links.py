@@ -16,9 +16,14 @@ def _branch_name(branch):
     return branch.title()
 
 
-def plan(pf, afh_name, name="", branch="", org_unit="", code=""):
+def plan(pf, afh_name, name="", branch="", org_unit="", code="", properties=None):
     """What linking ``afh_name`` to this person would do ->
-    ("linked", row) | ("fill", row) | ("new", fields)."""
+    ("linked", row) | ("fill", row) | ("new", fields).
+
+    ``properties``: (staff_unit) for HFCB-Properties staff off
+    hfdi_employee_data, whose new row is subsidiary "HFCB Properties" with
+    the unit as org_unit too, as their rows carry it (Rosalia Mugo's row:
+    org_unit 'Property Sales')."""
     from apps.hfdi.models import AFHSellerMapping
     from apps.staff_management.models import StaffEmployeeData
 
@@ -34,6 +39,11 @@ def plan(pf, afh_name, name="", branch="", org_unit="", code=""):
     if blank is not None:
         return "fill", blank
     like = rows[0] if rows else None
+    if like is None and properties is not None:
+        unit = str(properties or "").strip()
+        return "new", dict(staff_id=pf, afh_name=afh_name, name=str(name or "").title(),
+                           staff_subsidiary="HFCB Properties", staff_unit=unit,
+                           org_unit=org_unit or unit)
     staff = (StaffEmployeeData.objects.filter(staff_pf_number=int(pf)).first()
              if pf.isdigit() else None)
     return "new", dict(

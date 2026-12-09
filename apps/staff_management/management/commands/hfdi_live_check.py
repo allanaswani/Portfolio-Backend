@@ -42,8 +42,9 @@ class Command(BaseCommand):
                           f"people matched to a sales code on hfdi_employee_data")
         for sheet in hfdi_live.CANDIDATES:
             won = found.get(sheet) or {}
-            state = ("LIVE: " + ", ".join(hfdi_live._GROUP_NAMES[g] for g in sorted(won))
-                     if won else "desk's figure")
+            state = ("LIVE: " + ", ".join(
+                hfdi_live._GROUP_NAMES[g] + ("" if won[g][4] else " (run on)")
+                for g in sorted(won)) if won else "desk's figure")
             self.stdout.write(f"  {sheet:22} {state:14} {found['_detail'].get(sheet, '')}")
         if opts["detail"]:
             for rule, moved in (found["_detail"].get("_rows") or {}).items():

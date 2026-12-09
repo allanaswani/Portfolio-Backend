@@ -140,6 +140,37 @@ class HfdiTests(TestCase):
         self.assertEqual(line["ytd_actual"], 8.0)          # 5 + (8 - 5)
         self.assertIn("own_project_sales (rule B)", card["coverage_note"])
 
+    def test_an_unmatched_line_runs_on_and_never_scores_below_the_desk(self):
+        """9 Dec 2026: Properties cards stayed on the desk's October figure
+        every month after for anyone the rule did not reproduce. Now they run
+        on - the desk's figure plus the source's movement since - and a
+        reading that scores lower keeps the desk's figure."""
+        from unittest import mock
+
+        from django.core.cache import cache
+
+        from . import hfdi_live
+
+        book = wc.read_hfdi(master())
+        actuals = wc.read_actuals(io.BytesIO(template()))
+        holder = next(h for h in wc.holders(book) if h.sales_code == "101")
+        # The desk: Sep 4.5, Oct 5. Neither source gives +0.5 nor 5.
+        up = hfdi_live._by_pf(lambda y: {"101": [0] * 8 + [1, 3, 6, 6]})
+        down = hfdi_live._by_pf(lambda y: {"101": [0] * 8 + [1, 3, 1, 1]})
+        for src, want, words in ((up, 8.0, "run on from the desk's figure"),
+                                 (down, 5.0, "Kept at the desk's October figure")):
+            cache.clear()
+            with mock.patch.object(hfdi_live, "CANDIDATES",
+                                   {"own_project_sales": [("report", src)]}), \
+                    mock.patch.object(hfdi_live, "code_map", return_value={}):
+                found = hfdi_live.proof(book, actuals, 2026)
+                self.assertFalse(found["own_project_sales"]["pa"][4])      # not proven
+                card = hfdi_live.live_hfdi_card(book, actuals, holder,
+                                                datetime.date(2026, 11, 30))
+            self.assertEqual(card["perspectives"][0]["lines"][0]["ytd_actual"], want)
+            self.assertIn(words, card["coverage_note"])
+        cache.clear()
+
     def test_a_source_keyed_by_pf_needs_no_sales_code(self):
         import datetime
         from unittest import mock
