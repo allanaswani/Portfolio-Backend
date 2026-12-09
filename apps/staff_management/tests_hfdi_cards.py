@@ -167,9 +167,33 @@ class HfdiTests(TestCase):
                 self.assertFalse(found["own_project_sales"]["pa"][4])      # not proven
                 card = hfdi_live.live_hfdi_card(book, actuals, holder,
                                                 datetime.date(2026, 11, 30))
-            self.assertEqual(card["perspectives"][0]["lines"][0]["ytd_actual"], want)
+            line = card["perspectives"][0]["lines"][0]
+            self.assertEqual(line["ytd_actual"], want)
             self.assertIn(words, card["coverage_note"])
+            if want == 8.0:     # run on: the line says so, not plain "live"
+                self.assertIn("not yet matched to this person's own October figure",
+                              line["as_at"])
         cache.clear()
+
+    def test_a_line_with_no_desk_figure_does_not_claim_one(self):
+        """June Muthoni's card (9 Dec 2026): a 0 the desk never entered was
+        labelled "the desk's October figure"."""
+        from unittest import mock
+
+        from django.core.cache import cache
+
+        from . import hfdi_live
+
+        cache.clear()
+        self.addCleanup(cache.clear)
+        book = wc.read_hfdi(master())
+        actuals = wc.read_actuals(io.BytesIO(template()))
+        actuals["own_project_sales"] = actuals["own_project_sales"][:1]     # no row for Pat
+        holder = next(h for h in wc.holders(book) if h.sales_code == "101")
+        with mock.patch.object(hfdi_live, "CANDIDATES", {}), \
+                mock.patch.object(hfdi_live, "code_map", return_value={}):
+            card = hfdi_live.live_hfdi_card(book, actuals, holder, datetime.date(2026, 11, 30))
+        self.assertIn("no row for this person", card["perspectives"][0]["lines"][0]["as_at"])
 
     def test_a_source_keyed_by_pf_needs_no_sales_code(self):
         import datetime

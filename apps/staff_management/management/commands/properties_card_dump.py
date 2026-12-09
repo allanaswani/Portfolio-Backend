@@ -37,6 +37,53 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser):
         parser.add_argument("--year", type=int, default=datetime.date.today().year)
+        parser.add_argument("--person", default="",
+                            help="PF (the Master's staff_id) or name: only that person's card "
+                                 "- each line, its template sheet, the desk's figures, reader")
+
+    def person(self, book, actuals, spec, run, who):
+        from apps.staff_management import hfdi_live
+        from apps.staff_management import workbook_cards as wc
+
+        w = self.stdout.write
+        first = spec.template_first_month
+        want = who.strip().lower()
+        h = next((h for h in wc.holders(book)
+                  if h.sales_code == who.strip() or h.name.strip().lower() == want), None)
+        if h is None:
+            raise CommandError(f"{who!r} is not on the Master's staff_list.")
+        w(f"{h.name}  staff_id {h.sales_code}  role {h.role!r}  card sheet {h.sheet}  "
+          f"report role group {hfdi_live.role_group(h)}")
+        card = book["cards"].get(h.sheet) or {}
+        kpi, feed, weight = spec.cols["measure"], spec.cols["feed"], spec.cols["weight"]
+        import calendar
+
+        months = " ".join(calendar.month_abbr[m].rjust(10) for m in range(1, run + 1))
+        w(f"\n  {'line':48} {'weight':>7}  sheet / reader\n  {'':48} {'':7}  desk {months}")
+        for row in card.get("grid") or []:
+            name = row[kpi] if len(row) > kpi else None
+            src = row[feed] if len(row) > feed else None
+            if not (name and src) or str(name).strip() == spec.header:
+                continue
+            sheet = str(src).strip()
+            grid = next((g for s, g in actuals.items() if s.lower() == sheet.lower()), None)
+            reader = "reader" if sheet in hfdi_live.CANDIDATES else "NO READER"
+            wt = row[weight] if len(row) > weight else None
+            w(f"\n  {str(name).strip()[:48]:48} {_fmt(wt):>7}  {sheet} / {reader}"
+              + ("" if grid is not None else "  (NO SUCH TEMPLATE SHEET)"))
+            if grid is None:
+                continue
+            r = hfdi_live._person_rows(grid, h, first)
+            if r is None:
+                w(f"  {'':48} {'':7}  no row for this person; header "
+                  f"{[str(x)[:14] for x in grid[0][:first]]}")
+                continue
+            w(f"  {'':48} {'':7}  desk " + " ".join(
+                f"{_fmt(grid[r][first + m] if len(grid[r]) > first + m else None):>10}"
+                for m in range(run)))
+            if reader == "NO READER":
+                w(f"  {'':48} {'':7}  header {[str(x)[:14] for x in grid[0][:first]]} "
+                  f"row {[str(x)[:20] for x in grid[r][:first]]}")
 
     def handle(self, *args, **o):
         from apps.staff_management import hfdi_live
@@ -52,6 +99,9 @@ class Command(BaseCommand):
         run = wc.ib_run_month(book)
         first = spec.template_first_month
         months = [datetime.date(year, m, 1).strftime("%b") for m in range(1, run + 1)]
+        if o["person"]:
+            self.person(book, actuals, spec, run, o["person"])
+            return
 
         # 1. card lines -> template sheet
         w(f"== 1. Card lines and the template sheet each reads (desk's month {run})")

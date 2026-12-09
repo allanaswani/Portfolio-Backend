@@ -1168,4 +1168,43 @@ def live_hfdi_card(book, actuals, holder, as_at):
     from .ib_live import relabel
 
     relabel(payload, live_sheets, when)
+    say_what_each_line_is(payload, actuals, holder, run, when,
+                          {s: label for s, (_r, label) in ran_on.items()})
     return payload
+
+
+def say_what_each_line_is(payload, actuals, holder, run, when, ran_on):
+    """No line claims more than it is (9 Dec 2026, June Muthoni's card,
+    "still lying"): a line run on from the desk's figure says so, not plain
+    "live"; a line the desk's template holds NO figure for this person on
+    says that, not "the desk's October figure"."""
+    first = wc_first()
+    sheets = {str(s).lower(): s for s in actuals}
+    for group in payload.get("perspectives") or []:
+        for ln in group.get("lines") or []:
+            code = str(ln.get("kpi_code") or "").lower()
+            sheet = sheets.get(code)
+            if sheet is None or not ln.get("weight"):
+                continue
+            run_on = next((label for s, label in ran_on.items() if s.lower() == code), None)
+            if run_on:
+                ln["as_at"] = (f"the desk's {when} figure plus the change since in {run_on} - "
+                               f"not yet matched to this person's own {when} figure, so "
+                               f"never shown scoring below the desk's")
+                continue
+            if str(ln.get("as_at", "")).startswith("live"):
+                continue
+            grid = actuals.get(sheet) or []
+            r = _person_rows(grid, holder, first)
+            if r is None:
+                ln["as_at"] = (f"no row for this person on the desk's template sheet "
+                               f"{sheet} - not a desk figure")
+            elif not _num(grid[r][first + run - 1] if len(grid[r]) > first + run - 1 else None):
+                ln["as_at"] = (f"the desk's template sheet {sheet} has no {when} figure "
+                               f"for this person - not a desk figure")
+
+
+def wc_first():
+    from . import workbook_cards as wc
+
+    return wc.SPECS[wc.HFDI].template_first_month
