@@ -1412,6 +1412,14 @@ def _property_sales_ytd(staff_name, year, sales_code="", staff_pf=""):
 #: Statuses the bank's AFH Applications report does not count as submitted
 #: (``afh_applications.py``: ``submitted = status not in cancelled/declined``).
 AFH_NOT_SUBMITTED = {"cancelled", "declined"}
+
+#: Lines that are a year-to-date count kept by hand (target 12 a year): a
+#: figure loaded for one month stands on later months of the year until a
+#: newer one is loaded. Monthly figures (NPS, productivity) are NOT carried.
+CARRIED_LOADED_COUNTS = (
+    "tooling_and_account_planning_all_customers",
+    "banking_covenant_tracking_should_be_in_iapply",
+)
 #: The report's HFCB Limited subsidiary, before and after its own renaming.
 AFH_BANK_SUBSIDIARY = {"HFC", "HFCB LIMITED"}
 
@@ -4540,6 +4548,7 @@ def _engine_card(sales_code, profile=None, as_at=None, warehouse_only=False):
     from .scorecard_cards import SIGNED_CARD
 
     from_a_signed_card = set()
+    loaded_from = {}   # kpi_code -> the earlier month a carried count was entered for
     try:
         if warehouse_only:
             raise LookupError("loaded figures left out")
@@ -4554,8 +4563,22 @@ def _engine_card(sales_code, profile=None, as_at=None, warehouse_only=False):
                 # lines nothing can measure, and only fills a blank.
                 if (getattr(row, "source", "") or "") == SIGNED_CARD:
                     from_a_signed_card.add(row.kpi_code)
+            # A year-to-date count somebody keeps by hand holds until a newer
+            # one is entered: Abed Lelgo's account plans typed for one month
+            # vanished from every later card, as each month read only its own
+            # rows (9 Dec 2026).
+            for row in (ScEmployeePerformanceActual.objects
+                        .filter(sales_code__iexact=sales_code.strip(),
+                                kpi_code__in=CARRIED_LOADED_COUNTS,
+                                eom_date__lt=loaded_month,
+                                eom_date__year=loaded_month.year)
+                        .order_by("eom_date")):
+                if row.kpi_code in loaded_actuals and row.kpi_code not in loaded_from:
+                    continue
+                loaded_actuals[row.kpi_code] = float(row.kpi_value)
+                loaded_from[row.kpi_code] = row.eom_date
     except Exception:  # noqa: BLE001 - an absent table must not blank the card
-        loaded_actuals = {}
+        loaded_actuals, loaded_from = {}, {}
 
     role = ScRole.objects.filter(role_code=role_code).first()
 
@@ -4827,6 +4850,10 @@ def _engine_card(sales_code, profile=None, as_at=None, warehouse_only=False):
             actual = loaded
             line_as_at = loaded_as_at
             as_at_label = f"loaded by Administration for {loaded_as_at:%b %Y}"
+            if mapping.kpi_code in loaded_from:
+                as_at_label = (f"loaded by Administration for "
+                               f"{loaded_from[mapping.kpi_code]:%b %Y}, the latest "
+                               f"entered; it holds until a newer one is")
             problem = None
             failed = False
             unwired = False
