@@ -1,7 +1,7 @@
 import re
 from datetime import datetime
 
-from django.db.models import Sum, Count
+from django.db.models import Count, Q, Sum
 from rest_framework import generics
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
@@ -873,7 +873,14 @@ class AFHSellerMappingSearchAPIView(DynamicColumnSearchListView):
 
 @extend_schema(tags=["HFDI — AFH Seller Mapping"])
 class AFHSellerMappingCSVUploadView(AmendingCsvUploadView):
-    """Upsert on staff_id — ported from legacy."""
+    """Upsert on staff_id + AFH name.
+
+    One person can carry several AFH names - Boma Yangu spells the seller as
+    typed ("Abed Kibet Lelgo", "Eric ngigi mukami"), and each spelling is its
+    own row on the same staff_id. Upserting on staff_id alone (the legacy
+    rule) overwrote such a row with whatever name the file had, or failed for
+    the person once they had two rows - and their sales left the card again.
+    """
 
     model = AFHSellerMapping
     serializer_class = AFHSellerMappingSerializer
@@ -881,10 +888,17 @@ class AFHSellerMappingCSVUploadView(AmendingCsvUploadView):
 
     def save_valid(self, row, serializer):
         data = serializer.validated_data
-        AFHSellerMapping.objects.update_or_create(
-            staff_id=data.get("staff_id"),
-            defaults=data,
-        )
+        afh_name = (data.get("afh_name") or "").strip()
+        same = AFHSellerMapping.objects.filter(staff_id=data.get("staff_id"))
+        same = (same.filter(afh_name__iexact=afh_name) if afh_name
+                else same.filter(Q(afh_name__isnull=True) | Q(afh_name="")))
+        existing = same.order_by("id").first()
+        if existing is None:
+            AFHSellerMapping.objects.create(**data)
+        else:
+            for field, value in data.items():
+                setattr(existing, field, value)
+            existing.save()
         return None
 
 

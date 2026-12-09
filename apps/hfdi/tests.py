@@ -277,6 +277,25 @@ class HfdiAmendingUploaderTests(TestCase):
             self.assertEqual(r.status_code, 200, r.content)
         self.assertEqual(AFHSellerMapping.objects.filter(staff_id="S1").count(), 1)
 
+    def test_seller_mapping_upload_keeps_a_second_afh_name(self):
+        """A person linked under a second Boma Yangu spelling keeps it when
+        the mapping file (with only the first spelling) is uploaded again."""
+        from apps.hfdi.models import AFHSellerMapping
+        AFHSellerMapping.objects.create(staff_id="3116", afh_name="Abed kibet lelgo",
+                                        org_unit="Commercial Banking")
+        url = BASE + "afh_seller_mapping/upload-csv/"
+        for unit in ("Commercial Banking", "Corporate"):
+            r = self.client.post(
+                url, {"file": _model_csv(AFHSellerMapping, [
+                    {"staff_id": "3116", "afh_name": "Abed Lelgo", "org_unit": unit}])},
+                format="multipart")
+            self.assertEqual(r.status_code, 200, r.content)
+        names = sorted(AFHSellerMapping.objects.filter(staff_id="3116")
+                       .values_list("afh_name", flat=True))
+        self.assertEqual(names, ["Abed Lelgo", "Abed kibet lelgo"])
+        self.assertEqual(AFHSellerMapping.objects.get(afh_name="Abed Lelgo").org_unit,
+                         "Corporate")
+
     def test_employee_sales_existence_and_duplicate_guards(self):
         from apps.hfdi.models import HfdiEmployeeData, HfdiEmployeeDataSalesRecord
         HfdiEmployeeData.objects.create(staff_pf_number=5001, staff_name="Jane")
