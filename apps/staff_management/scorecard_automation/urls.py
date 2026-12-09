@@ -85,10 +85,6 @@ urlpatterns = [
     # the workbook List's own proration columns, filled by an administrator.
     path("manual-figures/proration/",
          workbook_views.ProrationView.as_view()),
-    # Property sales no feed carries (auction, facilitated) - credited to the
-    # person's property line and their branch manager's.
-    path("manual-figures/property-sales/",
-         workbook_views.PropertySaleEntryView.as_view()),
     # Card layouts - lines, order, perspective, wording, weight - from the
     # sales or back-office scorecard workbook, so a new year's template
     # changes the cards by upload.

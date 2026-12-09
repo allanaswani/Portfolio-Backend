@@ -605,24 +605,6 @@ class PropertySalesTests(TestCase):
         self.assertIsNone(units["ytd_actual"])
         self.assertIn("no property feed holds any data", units["pending"])
 
-    def test_a_sale_entered_by_administration_counts(self):
-        """An auction or facilitated sale is on no feed (Hannah Muthoni,
-        Charline Audrey, Dec 2026): entered on Figures to load, it counts
-        with the feeds' units - and on its own when the person is on none."""
-        from . import workbook_cards as wc
-        from .live_scorecard import PROPERTY_ENTRIES
-
-        today = datetime.date.today()
-        wc.save_file(PROPERTY_ENTRIES, {self.CODE: [
-            {"id": "x", "property": "Karuku Court 343", "amount": 13_550_000,
-             "date": today.replace(day=1).isoformat(), "kind": "auction"}]}, "t", "t")
-        units = self.line("number_of_property")
-        self.assertEqual(units["ytd_actual"], 1)
-        self.assertIn("entered by Administration", units["as_at"])
-        self.sale("Faith Muthinja", 8_200_000)
-        self.assertEqual(self.line("number_of_property")["ytd_actual"], 2)
-        self.assertEqual(self.line("value_of_property_sales")["ytd_actual"], 21_750_000)
-
     def test_affordable_housing_units_count_towards_the_property_line(self):
         """The HFDI return names the advisor who SOLD a unit; affordable
         housing names whoever ASSISTED the buyer, and a branch RM earns the
