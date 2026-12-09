@@ -38,6 +38,9 @@ class Command(BaseCommand):
             "--like", default="",
             help="Text to look for in the AFH names and in 'assisted by'. "
                  "Default: the surname on the roster.")
+        parser.add_argument("--project", default="",
+                            help="An HFCB-Properties project to show units of (e.g. bongo).")
+        parser.add_argument("--unit", default="", help="With --project: the unit/plot (e.g. 95).")
 
     def handle(self, **options):
         from apps.hfdi.models import AffordableHousingApplication, AFHSellerMapping
@@ -162,6 +165,51 @@ class Command(BaseCommand):
                 f"assisted_by {_q(by)}  -> {verdict}"
                 if ts else
                 f"    (no date)  {app_id}  {applicant}  assisted_by {_q(by)}  -> {verdict}"))
+
+        # -- 3b. HFCB-Properties project units ---------------------------
+        # The other half of the property line: units on the unit feeds,
+        # credited on staff_name = the person's name or a mapped spelling
+        # (live_scorecard._property_sales_ytd). Charline Audrey's Bongo
+        # Gardens plot 95 (Dec 2026) is a project unit, not Boma Yangu.
+        from django.db import connection
+
+        spellings = [name] + ls.seller_spellings(code, pf)
+        write("")
+        write(f"  -- HFCB-Properties project units (credited on staff_name; this "
+              f"person's spellings {spellings}) --")
+        project = options["project"].strip().lower()
+        unit = options["unit"].strip().lower()
+        for table in tuple(ls.PROPERTY_UNIT_TABLES) + ("hfdi_weighted_dashboard_sales_data",):
+            cols = ls._table_columns(table)
+            if not cols:
+                write(f"    {table}: not present")
+                continue
+            when = "sale_month" if "sale_month" in cols else "NULL"
+            booked = "booking_date" if "booking_date" in cols else "NULL"
+            where, params = [f"LOWER(COALESCE(staff_name, '')) LIKE %s"], [f"%{like}%"]
+            if project:
+                where = [f"(LOWER(COALESCE(staff_name, '')) LIKE %s OR "
+                         f"(LOWER(COALESCE(project_name, '')) LIKE %s"
+                         + (" AND LOWER(COALESCE(unit_name, '')) LIKE %s" if unit else "") + "))"]
+                params += [f"%{project}%"] + ([f"%{unit}%"] if unit else [])
+            with connection.cursor() as cur:
+                cur.execute(
+                    f"SELECT staff_name, project_name, unit_name, {when}, {booked}, unit_value "
+                    f"FROM {table} WHERE {' AND '.join(where)} "
+                    f"ORDER BY {when} DESC NULLS LAST LIMIT 40", params)
+                rows = cur.fetchall()
+            write(f"    {table}: {len(rows)} row(s)")
+            for staff, proj, un, sold, book_d, value in rows:
+                mine_ = any(" ".join(str(staff or "").split()).upper() == s.upper()
+                            for s in spellings)
+                verdict = ("THIS PERSON's (counted if sold this year)" if mine_
+                           else "under someone else's name - not counted for this person")
+                write(f"      {_q(staff)}  {proj}  unit {_q(un)}  sold {sold}  booked {book_d}  "
+                      f"value {float(value or 0):,.0f}  -> {verdict}")
+        units_, value_, seen, latest_, near = ls._property_sales_ytd(
+            name, year, sales_code=code, staff_pf=pf)
+        write(f"    card's project-unit count {year}: units {units_}  value {value_ or 0:,.0f}  "
+              f"name on a feed {seen}  latest {latest_}  similar spellings {near}")
 
         # -- 4. the card's own counting ----------------------------------
         write("")
