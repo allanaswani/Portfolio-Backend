@@ -237,6 +237,21 @@ class HfdiTests(TestCase):
             card = hfdi_live.live_hfdi_card(book, actuals, holder, datetime.date(2026, 11, 30))
         self.assertEqual(card["perspectives"][0]["lines"][0]["ytd_actual"], 5.5)   # 2.5 + (4 - 1)
 
+    def test_the_person_dump_prints_formulas(self):
+        from io import StringIO
+
+        from django.core.management import call_command
+
+        wc.save_file(wc.SPECS[wc.HFDI].files[0], wc.read_hfdi(master()), "m.xlsm", "t", year=2026)
+        wc.save_file(wc.SPECS[wc.HFDI].files[1], wc.read_actuals(io.BytesIO(template())),
+                     "t.xlsx", "t", year=2026)
+        out = StringIO()
+        call_command("properties_card_dump", "--year", "2026", "--person", "101", stdout=out)
+        text = out.getvalue()
+        self.assertIn("== Formulas, row by row", text)
+        self.assertIn("own_project_sales", text)
+        self.assertRegex(text, r"actual .*INDIRECT")
+
     def test_a_line_with_no_desk_figure_does_not_claim_one(self):
         """June Muthoni's card (9 Dec 2026): a 0 the desk never entered was
         labelled "the desk's October figure"."""
