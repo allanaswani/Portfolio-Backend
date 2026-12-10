@@ -189,6 +189,36 @@ class ViewTests(TestCase):
         self.assertEqual(r.status_code, 200, r.content)
         self.assertEqual(r.data["board"]["total"]["interest_income"]["mtd"], 5.0)
 
+    def test_download_any_month_excel_and_deck(self):
+        import io
+
+        from openpyxl import load_workbook
+        from pptx import Presentation
+
+        dec = bl.build("2026-12", {("16", "400010001", 12): 5_000.0,
+                                   ("16", "400010001", 11): 2_000.0}, None, None)
+        nov = bl.build("2026-11", {("16", "400010001", 11): 2_000.0}, None, None)
+        boards = {"2026-12": dec, "2026-11": nov}
+        with mock.patch.object(bl, "board", side_effect=lambda m: boards.get(m)):
+            r = self.client.get("/staff_management/branch-performance/live/",
+                                {"month": "2026-12", "download": "xlsx"})
+            self.assertEqual(r.status_code, 200)
+            self.assertIn("Branch Financials December 2026 (live).xlsx", r["Content-Disposition"])
+            wb = load_workbook(io.BytesIO(r.content))
+            self.assertEqual(wb.sheetnames[:4], ["PBT before HQ costs", "Key ratios", "Drivers",
+                                                 "P&L by line"])
+            self.assertIn("Notes", wb.sheetnames)
+            drivers = wb["Drivers"]
+            self.assertEqual(drivers["A5"].value,
+                             "November 2026 Branches YTD profit after provisions")
+            self.assertAlmostEqual(drivers["B6"].value, 0.005)             # KES 5,000 = 0.005 M
+            self.assertEqual(drivers["B8"].value, "not in the lake")       # FTP
+
+            r = self.client.get("/staff_management/branch-performance/live/",
+                                {"month": "2026-12", "download": "pptx"})
+            self.assertEqual(r.status_code, 200)
+            self.assertEqual(len(Presentation(io.BytesIO(r.content)).slides), 4)
+
     def test_preparing_and_bad_month(self):
         with mock.patch.object(bl, "board", return_value=None):
             r = self.client.get("/staff_management/branch-performance/live/")

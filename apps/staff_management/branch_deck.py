@@ -108,6 +108,12 @@ def _set_text(cell_or_shape, text, align=None):
             r._r.getparent().remove(r._r)
     else:
         par.add_run().text = text
+    # An empty cell is sized by its end-of-paragraph mark, which defaults to
+    # 18pt - the row would grow and push the table off the slide. Keep the
+    # run's own size there.
+    size = par.runs[0]._r.find("{http://schemas.openxmlformats.org/drawingml/2006/main}rPr")
+    if size is not None and size.get("sz"):
+        par._p.get_or_add_endParaRPr().set("sz", size.get("sz"))
     if align is not None:
         par.alignment = align
         if hasattr(cell_or_shape, "margin_right"):
@@ -169,12 +175,42 @@ def _previous(month):
     return f"{y:04d}-{m:02d}"
 
 
-def build(board, month, previous_total=None, only=None):
+def headers(month):
+    """The deck's own column headings (slides 2 and 3), for ``month``."""
+    from pptx import Presentation
+
+    name, _year = _month_words(month)
+    p = Presentation(TEMPLATE)
+    out = []
+    for i in (1, 2):
+        cells = _table(p.slides[i]).rows[0].cells
+        out.append([" ".join(c.text.replace("–", "-").replace("�", "-").split())
+                    .replace("October", name) for c in cells])
+    return out[0], out[1]
+
+
+def drivers(total, previous_total, profit_key="pbt_ex_banca"):
+    """(start, [(label, change)], end) in KES '000 for the drivers slide, or
+    None when either month's profit is not known."""
+    start = (previous_total or {}).get(profit_key)
+    end = (total or {}).get(profit_key)
+    if start is None or end is None:
+        return None
+    return start, [(label, (total.get(k) or 0) - ((previous_total or {}).get(k) or 0))
+                   for k, label in DRIVERS], end
+
+
+def build(board, month, previous_total=None, only=None, profit_key="pbt_ex_banca",
+          profit_label="Branches YTD PBT", note=None, missing=None, unknown=()):
     """The deck (bytes) for ``month`` ("YYYY-MM") from :func:`branch_pl.dashboard`'s
     ``board``. ``previous_total``: the previous month's board["total"], for the
     drivers slide; None leaves that slide saying it needs that month.
     ``only``: a branch code - that branch's rows alone (a branch manager's
-    deck); the colours are still scaled over every branch."""
+    deck); the colours are still scaled over every branch.
+    ``profit_key`` / ``profit_label``: the profit the drivers run between;
+    ``note``: a source line put under the title of slides 2-4; ``missing``:
+    the drivers slide's text when the previous month is not known;
+    ``unknown``: driver keys the source does not hold - labelled so, not 0."""
     from pptx import Presentation
     from pptx.chart.data import CategoryChartData
     from pptx.enum.chart import XL_CHART_TYPE, XL_LABEL_POSITION
@@ -204,8 +240,9 @@ def build(board, month, previous_total=None, only=None):
         for j, key in enumerate(PBT_COLUMNS, start=2):
             v = b.get(key)
             _set_text(row[j], _amount(v), PP_ALIGN.RIGHT)
-            if key in PBT_SIGN and v is not None and v != 0:
-                _fill(row[j], GREEN if v > 0 else RED)
+            if key in PBT_SIGN:
+                # Blank or nil: the body colour, never the template's green.
+                _fill(row[j], BODY if not v else GREEN if v > 0 else RED)
     last = t.rows[len(branches) + 1].cells
     _set_text(last[0], "")
     _set_text(last[1], "Total")
@@ -221,8 +258,8 @@ def build(board, month, previous_total=None, only=None):
             cell = t.rows[i].cells[j]
             v = b.get(key)
             _set_text(cell, _pct(v))
-            if v is not None and values:
-                _fill(cell, scale_colour(v, values, scale))
+            # No figure: plain, never the template's leftover colour.
+            _fill(cell, scale_colour(v, values, scale) if v is not None and values else "FFFFFF")
     for i, b in enumerate(branches, start=1):
         _set_text(t.rows[i].cells[0], b["code"])
         _set_text(t.rows[i].cells[1], b["name"])
@@ -235,20 +272,28 @@ def build(board, month, previous_total=None, only=None):
     # Slide 4 - drivers (where the October picture was).
     slide = p.slides[3]
     left, top, width, height = Emu(570401), Emu(1076204), Emu(10695007), Emu(4748524)
-    start = (previous_total or {}).get("pbt_ex_banca")
-    end = total.get("pbt_ex_banca")
-    if start is None or end is None:
+    found = drivers(total, previous_total, profit_key)
+    if note:
+        for s in list(p.slides)[1:4]:
+            box = s.shapes.add_textbox(Emu(300000), Emu(6480000), Emu(9300000), Emu(300000))
+            box.text_frame.word_wrap = True
+            box.text_frame.text = note
+            box.text_frame.paragraphs[0].runs[0].font.size = Pt(10)
+            box.text_frame.paragraphs[0].runs[0].font.italic = True
+    if found is None:
         box = slide.shapes.add_textbox(left, top, width, Emu(600000))
         prev_name, prev_year = _month_words(_previous(month))
-        box.text_frame.text = (f"The drivers compare {prev_name} {prev_year} with {name} {year}: "
-                               f"load {prev_name} {prev_year} on the Branch P&L page to show them.")
+        box.text_frame.word_wrap = True
+        box.text_frame.text = missing or (
+            f"The drivers compare {prev_name} {prev_year} with {name} {year}: "
+            f"load {prev_name} {prev_year} on the Branch P&L page to show them.")
         box.text_frame.paragraphs[0].runs[0].font.size = Pt(16)
     else:
-        steps = [((total.get(k) or 0) - ((previous_total or {}).get(k) or 0)) / 1000.0
-                 for k, _label in DRIVERS]
+        start, changes, end = found
+        steps = [v / 1000.0 for _label, v in changes]
         prev_name, prev_year = _month_words(_previous(month))
-        cats = [f"{prev_name} {prev_year} Branches YTD PBT"] + [lbl for _k, lbl in DRIVERS] \
-            + [f"{name} {year} Branches YTD PBT"]
+        cats = [f"{prev_name} {prev_year} {profit_label}"] + [lbl for _k, lbl in DRIVERS] \
+            + [f"{name} {year} {profit_label}"]
         base, up, down, tot = [], [], [], []
         run = start / 1000.0
         tot.append(run)
@@ -294,7 +339,8 @@ def build(board, month, previous_total=None, only=None):
         for idx in range(len(cats)):
             label = chart.series[4].points[idx].data_label
             label.has_text_frame = True
-            label.text_frame.text = f"{signed[idx]:,.0f} M"
+            step = DRIVERS[idx - 1][0] if 0 < idx < len(cats) - 1 else None
+            label.text_frame.text = "not in lake" if step in (unknown or ()) else f"{signed[idx]:,.0f} M"
             label.position = XL_LABEL_POSITION.INSIDE_BASE
             run = label.text_frame.paragraphs[0].runs[0]
             run.font.size = Pt(13)

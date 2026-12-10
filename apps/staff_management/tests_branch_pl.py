@@ -118,12 +118,14 @@ class BranchPerformanceScreenTests(TestCase):
         self.assertEqual(r.status_code, 200)
         self.assertIn("Branch Performance 2026-10.xlsx", r["Content-Disposition"])
         wb = load_workbook(io.BytesIO(r.content))
-        self.assertEqual(wb.sheetnames, ["P&L Summary", "Balance Sheet & P&L",
-                                         "Branch PBT Movement"])
-        rows = list(wb["P&L Summary"].iter_rows(values_only=True))
+        # The formatted report first, Finance's own sheets kept after it.
+        self.assertEqual(wb.sheetnames, ["PBT before HQ costs", "Key ratios", "Drivers",
+                                         "Finance - P&L Summary", "Finance - Balance Sheet & P&L",
+                                         "Finance - Branch PBT Movement"])
+        rows = list(wb["Finance - P&L Summary"].iter_rows(values_only=True))
         self.assertEqual([row[1] for row in rows[1:3]], [200, 20])
         self.assertEqual(rows[1][2], 100)                  # computed, not the formula
-        self.assertEqual(wb["Balance Sheet & P&L"]["B2"].value, 100)
+        self.assertEqual(wb["Finance - Balance Sheet & P&L"]["B2"].value, 100)
 
         bm = User.objects.create_user("rehani.bm2")
         bm.groups.add(Group.objects.get_or_create(name="branch_portfolio")[0])
@@ -134,9 +136,12 @@ class BranchPerformanceScreenTests(TestCase):
         wb = load_workbook(io.BytesIO(r.content))
         # The balance sheet has branches as columns, so it cannot be split
         # by branch and is left out of a branch manager's file.
-        self.assertEqual(wb.sheetnames, ["P&L Summary"])
-        codes = [row[1] for row in wb["P&L Summary"].iter_rows(min_row=2, values_only=True)]
+        self.assertEqual(wb.sheetnames, ["PBT before HQ costs", "Key ratios", "Drivers",
+                                         "Finance - P&L Summary"])
+        codes = [row[1] for row in wb["Finance - P&L Summary"].iter_rows(min_row=2, values_only=True)]
         self.assertEqual(codes, [200])
+        pbt = wb["PBT before HQ costs"]
+        self.assertEqual([pbt.cell(r, 2).value for r in range(5, pbt.max_row + 1)], [200, None])
 
     def test_deck_download(self):
         from django.core.files.uploadedfile import SimpleUploadedFile

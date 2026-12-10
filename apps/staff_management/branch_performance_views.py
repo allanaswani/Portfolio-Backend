@@ -94,11 +94,14 @@ class BranchLiveView(APIView):
                              "detail": "Reading the lake for this month - it fills in within a minute or two."})
         whole = _sees_whole_bank(request.user)
         mine = _my_branch(request.user)
+        if not whole and not mine:
+            return Response({"months": months, "month": month, "board": None,
+                             "detail": "No branch is assigned to your account."})
+        kind = request.query_params.get("download")
+        if kind in ("xlsx", "pptx"):
+            return self._download(kind, month, board, None if whole else mine)
         board = dict(board)
         if not whole:
-            if not mine:
-                return Response({"months": months, "month": month, "board": None,
-                                 "detail": "No branch is assigned to your account."})
             board["branches"] = [b for b in board["branches"] if b["code"] == mine]
             if board.get("summary"):
                 board["summary"] = {**board["summary"], "branches": {
@@ -111,6 +114,55 @@ class BranchLiveView(APIView):
                         k: v for k, v in bal["check"]["branches"].items() if k == mine}}}
         return Response({"months": months, "month": month, "board": board,
                          "scope": "bank" if whole else "branch", "my_branch": mine})
+
+    @staticmethod
+    def _download(kind, month, live, only):
+        """The month's Branch Financials from the lake: the deck (pptx) or the
+        formatted workbook (xlsx). ``only``: a branch manager's branch - its
+        rows alone, beside the bank total, as the closed-month files do."""
+        from django.http import HttpResponse
+
+        from . import branch_deck, branch_excel
+        from . import branch_live as bl
+
+        board = bl.deck_board(live)
+        prev_live = None
+        try:
+            prev_live = bl.board(branch_deck._previous(month))
+        except Exception:  # noqa: BLE001 - the drivers then say so
+            prev_live = None
+        previous = bl.deck_board(prev_live)["total"] if prev_live else None
+        a = live.get("as_at") or {}
+        note = (f"Live from the data lake: income to {a.get('income') or '-'}, branch expenses to "
+                f"{a.get('costs') or '-'}, provisions to {a.get('provisions') or 'not shown'}. "
+                f"FTP, bancassurance and HQ cost are not in the lake - those columns are blank "
+                f"and profit is before them.")
+        missing = (f"The drivers need {branch_deck._previous(month)} read from the lake too - "
+                   f"open that month on the Branch P&L page, then download again.")
+        label = "Branches YTD profit after provisions"
+        unknown = {k for k, _l in branch_deck.DRIVERS if board["total"].get(k) is None}
+        name, year = branch_deck._month_words(month)
+        suffix = f" - branch {only}" if only else ""
+        if kind == "pptx":
+            data = branch_deck.build(board, month, previous, only=only,
+                                     profit_key="profit_after_provisions", profit_label=label,
+                                     note=note, missing=missing, unknown=unknown)
+            ctype = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+        else:
+            notes = [note] + [f"{n['line']}: {n['source']}" for n in live.get("not_in_lake") or []] \
+                + list((live.get("balances") or {}).get("rules") or []) + [
+                "Branch costs have no month in the lake (SAP's BSEG lines carry no posting period; "
+                "the BKPF header is not loaded), so they are shown year to date only.",
+                "Every line is read by Finance's GL Mapping (the 72 P&L lines and their GLs)."]
+            data = branch_excel.build(board, month, previous, only=only,
+                                      profit_key="profit_after_provisions", profit_label=label,
+                                      note=note, missing=missing, live=live, notes=notes,
+                                      unknown=unknown)
+            ctype = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        resp = HttpResponse(data, content_type=ctype)
+        resp["Content-Disposition"] = (f'attachment; filename="Branch Financials {name} {year} '
+                                       f'(live){suffix}.{kind}"')
+        return resp
 
 
 class BranchPerformanceView(APIView):
@@ -213,7 +265,25 @@ class BranchPerformanceView(APIView):
             if not branch:
                 return Response({"detail": "No branch is assigned to your account."},
                                 status=403)
-        data = ba.download(stored.get("report") or {}, month, branch=branch)
+        from . import branch_deck, branch_excel
+        from . import workbook_cards as wc
+
+        report = stored.get("report") or {}
+        board = ba.dashboard(report)
+        previous = stored.get("previous_total")
+        if not previous:
+            before = wc.saved(f"{ba.STORE}:{branch_deck._previous(month)}") or {}
+            previous = ba.dashboard(before.get("report") or {}).get("total") or None
+        # Finance's own sheets, as stored, after the report (a branch
+        # manager's keep their branch's rows and the Total only).
+        finance = []
+        for key, title in ba.DOWNLOAD_SHEETS:
+            grid = report.get(key)
+            if grid and branch is not None:
+                grid = ba._branch_only(grid, branch)
+            if grid:
+                finance.append((f"Finance - {title}", grid))
+        data = branch_excel.build(board, month, previous, only=branch, finance_sheets=finance)
         name = (f"Branch Performance {month}" + (f" - branch {branch}" if branch else "")
                 + ".xlsx")
         resp = HttpResponse(

@@ -52,7 +52,10 @@ NOT_IN_LAKE = [
                    "runs from 1.2% to 9.7% by branch."),
     ("Share of HQ income and HQ cost allocation", "Finance's cost allocation model (COST_ORIGI)"),
 ]
-_BSEG = re.compile(r"BSEG_(\d{2})-(\d{2})-(\d{2})$")
+#: 'BSEG_04-11-26', and the August 2026 files named 'BSEG_12-08-2026.xls'.
+#: 'BSEG_2025', 'BSEG_2026' and 'BSEG_Apr_2026' carry no date, so no period
+#: can be told for them and they are not used.
+_BSEG = re.compile(r"BSEG_(\d{2})-(\d{2})-(\d{2}|\d{4})(?:\.xls)?$")
 
 
 def gl_map():
@@ -89,7 +92,7 @@ def bseg_date(name):
         return None
     d, mo, y = (int(x) for x in m.groups())
     try:
-        return datetime.date(2000 + y, mo, d)
+        return datetime.date(y if y > 99 else 2000 + y, mo, d)
     except ValueError:
         return None
 
@@ -600,6 +603,53 @@ def compute(month):
         "read_at": datetime.datetime.now().isoformat(timespec="seconds"),
     }
     return board
+
+
+#: Live group → the deck's / Finance P&L Summary's field.
+DECK_FIELDS = {"interest_income": "interest_income", "interest_expense": "interest_expense",
+               "nii": "nii", "nfi": "nfi", "opex": "opex", "operating_profit": "op_profit",
+               "provisions": "llp", "profit_after_provisions": "profit_after_provisions"}
+
+
+#: Finance's own branch names (P&L Summary, October 2026 workbook), used in
+#: the downloads so they read as Finance's report does.
+FINANCE_NAMES = {"200": "Rehani", "20": "River Road", "19": "Hurlingham", "220": "Harambee",
+                 "250": "Rongai", "280": "Westlands", "500": "Thika", "270": "Sameer",
+                 "410": "Eldoret", "230": "Buruburu", "300": "Mombasa", "260": "TRM",
+                 "400": "Nakuru", "17": "Naivasha", "510": "Nyeri", "24": "Machakos",
+                 "22": "Nanyuki", "23": "Komarock", "16": "Kitengela", "25": "Embu",
+                 "520": "Meru", "600": "Kisumu"}
+
+
+def deck_board(live):
+    """The live board in the shape :mod:`branch_deck` and :mod:`branch_excel`
+    read (branch_pl.dashboard's): year-to-date KES '000 per field, ranked on
+    profit after provisions. What the lake does not hold (FTP,
+    bancassurance, Finance's PBT, most ratios) stays None - left blank."""
+    bal = (live.get("balances") or {}).get("branches") or {}
+
+    def fields(groups):
+        out = dict.fromkeys(("ftp_income", "banca", "pbt_ex_banca", "pbt"))   # not in the lake
+        out.update({deck: groups[g]["ytd"] for g, deck in DECK_FIELDS.items()})
+        return out
+
+    branches = []
+    for b in live["branches"]:
+        row = dict(fields(b["groups"]), code=b["code"], name=FINANCE_NAMES.get(b["code"], b["name"]))
+        x = bal.get(b["code"]) or {}
+        row["deposit_rate"] = x.get("deposit_rate")
+        row["npl_ratio"] = (x.get("npl") or 0) / x["loans"] if x.get("loans") else None
+        branches.append(row)
+    branches.sort(key=lambda r: -(r["profit_after_provisions"] or 0))
+    for i, row in enumerate(branches, start=1):
+        row["rank"] = i
+    total = fields(live["total"])
+    dep = sum(x.get("deposits") or 0 for x in bal.values())
+    total["deposit_rate"] = (sum((x.get("deposits") or 0) * (x.get("deposit_rate") or 0)
+                                 for x in bal.values()) / dep) if dep else None
+    loans = sum(x.get("loans") or 0 for x in bal.values())
+    total["npl_ratio"] = sum(x.get("npl") or 0 for x in bal.values()) / loans if loans else None
+    return {"branches": branches, "total": total}
 
 
 def board(month):

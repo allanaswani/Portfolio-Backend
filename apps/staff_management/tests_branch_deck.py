@@ -82,3 +82,97 @@ class DeckTests(SimpleTestCase):
         self.assertEqual(cats[-1], "November 2026 Branches YTD PBT")
         texts = [sh.text_frame.text for sh in p.slides[3].shapes if sh.has_text_frame]
         self.assertIn("+1 M (+0.3%)", texts)
+
+    def test_blank_cells_keep_size_and_lose_template_colour(self):
+        board = {"branches": [dict(b, ftp_income=None, loan_rate=None) for b in BOARD["branches"]],
+                 "total": BOARD["total"]}
+        _p, (pbt, ratios), _t = tables(bd.build(board, "2026-11"))
+        cell = pbt.cell(1, 4)                                    # FTP, blank
+        self.assertEqual(cell.text, "")
+        end = cell.text_frame.paragraphs[0]._p.find(
+            "{http://schemas.openxmlformats.org/drawingml/2006/main}endParaRPr")
+        self.assertEqual(end.get("sz"), "900")                   # not PowerPoint's 18pt
+        self.assertEqual(str(ratios.cell(1, 5).fill.fore_color.rgb), "FFFFFF")
+
+    def test_unknown_driver_says_so(self):
+        prev = dict(BOARD["total"], pbt_ex_banca=335261.6)
+        p = Presentation(io.BytesIO(bd.build(BOARD, "2026-11", prev, unknown={"ftp_income"})))
+        chart = next(sh for sh in p.slides[3].shapes if sh.has_chart).chart
+        labels = [pt.data_label.text_frame.text for pt in chart.plots[0].series[-1].points
+                  if pt.data_label.has_text_frame]
+        self.assertIn("not in lake", labels)
+
+
+class ExcelTests(SimpleTestCase):
+    def book(self, *args, **kw):
+        from openpyxl import load_workbook
+
+        from . import branch_excel
+
+        return load_workbook(io.BytesIO(branch_excel.build(*args, **kw)))
+
+    def test_sheets_colours_and_charts(self):
+        prev = dict(BOARD["total"], interest_income=1000.0, pbt_ex_banca=335261.6)
+        wb = self.book(BOARD, "2026-11", prev,
+                       finance_sheets=[("Finance - P&L Summary", [["Branch Code"], [20]])])
+        self.assertEqual(wb.sheetnames, ["PBT before HQ costs", "Key ratios", "Drivers",
+                                         "Finance - P&L Summary"])
+        ws = wb["PBT before HQ costs"]
+        head = [c.value for c in ws[4]]
+        self.assertEqual(head[:3], ["Rank", "Branch Code", "Branch"])
+        self.assertIn("November", head[-1])
+        self.assertEqual([ws.cell(r, 3).value for r in (5, 6, 7)], ["Rehani", "River Road", "Total"])
+        self.assertEqual(ws.cell(5, 4).number_format, '#,##0;(#,##0);"-"')
+        self.assertEqual(ws["D4"].fill.fgColor.rgb, "00084B65")             # navy header
+        pbt = head.index(next(h for h in head if h and "incl" in h)) + 1
+        self.assertEqual(ws.cell(5, pbt).fill.fgColor.rgb, "0000B050")      # profit green
+        self.assertEqual(ws.cell(6, pbt).fill.fgColor.rgb, "00FF0000")      # loss red
+        self.assertEqual(len(ws._charts), 1)
+        ratios = wb["Key ratios"]
+        self.assertEqual(ratios.cell(5, 11).fill.fgColor.rgb, "0000B050")   # NPL 2% green
+        self.assertEqual(ratios.cell(5, 11).number_format, "0.00%")
+        drivers = wb["Drivers"]
+        self.assertEqual(drivers["A5"].value, "October 2026 Branches YTD PBT")
+        self.assertAlmostEqual(drivers["B6"].value, 1.0)                    # +1,000 '000 = 1 M
+        self.assertEqual(len(drivers._charts), 1)
+
+    def test_branch_manager_file_and_missing_month(self):
+        wb = self.book(BOARD, "2026-11", only="20", missing="Read October first.")
+        ws = wb["PBT before HQ costs"]
+        self.assertEqual([ws.cell(r, 3).value for r in (5, 6)], ["River Road", "Total"])
+        self.assertEqual(wb["Drivers"]["A4"].value, "Read October first.")
+
+
+class LiveDeckBoardTests(SimpleTestCase):
+    def test_live_board_to_deck_rows(self):
+        from . import branch_live as bl
+
+        def groups(pap):
+            g = {k: {"ytd": 1.0} for k in bl.DECK_FIELDS}
+            g["profit_after_provisions"] = {"ytd": pap}
+            return g
+        live = {"branches": [{"code": "220", "name": "HARAMBEE AVE", "groups": groups(5.0)},
+                             {"code": "16", "name": "KITENGELA", "groups": groups(9.0)}],
+                "total": groups(14.0),
+                "balances": {"branches": {"220": {"deposits": 100.0, "deposit_rate": 0.05,
+                                                  "loans": 50.0, "npl": 5.0},
+                                          "16": {"deposits": 300.0, "deposit_rate": 0.01,
+                                                 "loans": None, "npl": None}}}}
+        out = bl.deck_board(live)
+        self.assertEqual([(b["name"], b["rank"]) for b in out["branches"]],
+                         [("Kitengela", 1), ("Harambee", 2)])                # Finance's names
+        harambee = out["branches"][1]
+        self.assertEqual(harambee["op_profit"], 1.0)
+        self.assertAlmostEqual(harambee["npl_ratio"], 0.1)
+        self.assertIsNone(out["branches"][0]["npl_ratio"])
+        self.assertIsNone(harambee["ftp_income"])
+        self.assertAlmostEqual(out["total"]["deposit_rate"], (5 + 3) / 400)
+
+    def test_dated_xls_cost_files(self):
+        import datetime
+
+        from . import branch_live as bl
+
+        self.assertEqual(bl.bseg_date("BSEG_26-11-26"), datetime.date(2026, 11, 26))
+        self.assertEqual(bl.bseg_date("BSEG_14-08-2026.xls"), datetime.date(2026, 8, 14))
+        self.assertIsNone(bl.bseg_date("BSEG_2026"))
