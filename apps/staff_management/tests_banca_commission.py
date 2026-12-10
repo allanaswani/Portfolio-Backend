@@ -60,6 +60,33 @@ class ReadTests(SimpleTestCase):
             self.assertTrue(bc.latest_report((d,)).endswith("07-Nov-2026.xlsx"))
             self.assertIsNone(bc.latest_report((os.path.join(d, "none"),)))
 
+    def test_freeze_takes_closed_months_once(self):
+        import datetime
+        from unittest import mock
+
+        store = {}
+        found = {"year": 2026, "report_date": datetime.date(2026, 11, 7), "file": "r1",
+                 "months": [9, 10, 11], "branches": {"200": {9: 1.0, 10: 2.0, 11: 3.0}}}
+        with mock.patch.object(bc, "saved", lambda y: store.get(y)), \
+                mock.patch.object(bc, "_store", lambda y, d, f, w: store.__setitem__(y, d)):
+            self.assertEqual(bc.freeze(found), [9, 10])        # November is still open
+            later = dict(found, file="r2", report_date=datetime.date(2026, 12, 8),
+                         branches={"200": {9: 99.0, 10: 99.0, 11: 4.0}})
+            self.assertEqual(bc.freeze(later), [11])           # Sep/Oct never move
+        self.assertEqual(store[2026]["branches"]["200"], {"9": 1.0, "10": 2.0, "11": 4.0})
+
+    def test_seed_from_finance_tab(self):
+        from unittest import mock
+
+        store = {}
+        tab = [["Code", "Branch", "Jan", "Feb"], [200, "REHANI", 148443, 159827],
+               [999, "NOT A BRANCH", 1, 1]]
+        with mock.patch.object(bc, "saved", lambda y: store.get(y)), \
+                mock.patch.object(bc, "_store", lambda y, d, f, w: store.__setitem__(y, d)):
+            self.assertEqual(bc.seed_from_workbook({"tables": {"Bancassurance ": tab}}, "2026-02"), 1)
+        self.assertEqual(store[2026]["branches"], {"200": {"1": 148443.0, "2": 159827.0}})
+        self.assertEqual(store[2026]["frozen"], {"1": "Finance workbook", "2": "Finance workbook"})
+
     def test_every_finance_branch_name_is_known(self):
         self.assertEqual(len(bc.BRANCHES), 22)
         self.assertEqual(bc.CODE_OF["THIKA ROAD MALL-TRM"], "260")

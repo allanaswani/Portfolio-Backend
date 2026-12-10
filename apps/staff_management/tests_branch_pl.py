@@ -243,6 +243,21 @@ class BackgroundCheckTests(TransactionTestCase):
         self.assertEqual(self.client.get(self.URL + "upload/", {"job": "nope"}).status_code, 404)
 
 
+class PreviousMonthTests(SimpleTestCase):
+    def test_previous_month_drivers_from_its_own_sheet(self):
+        grid = [["BRANCH CODE", 16, 17, 999]] + [[f"r{i}", 0, 0, 0] for i in range(2, 111)]
+        for key, row in ba.DRIVER_ROWS.items():
+            grid[row - 1] = [key, 10.0, 5.0, 1000.0]               # 999 is not a branch
+        book = {"tables": {"September 2026": grid}}
+        out = ba.previous_totals(book, "2026-10", [16, 17])
+        self.assertEqual(out["sheet"], "September 2026")
+        self.assertEqual(out["opex"], 15.0)
+        self.assertEqual(out["pbt_ex_banca"], 15.0 * len(ba.DRIVER_ROWS))
+        self.assertIsNone(ba.previous_totals(book, "2026-12", [16]))   # no "November 2026"
+        jan = ba.previous_totals({"tables": {"Dec 2025": grid}}, "2026-01", [16])
+        self.assertEqual(jan["llp"], 10.0)
+
+
 class DashboardShapeTests(SimpleTestCase):
     """dashboard() reads Finance's P&L Summary by its headings (as in the
     October 2026 file) and the PBT movement by month."""

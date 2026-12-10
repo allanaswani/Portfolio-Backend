@@ -371,6 +371,41 @@ def _f(v):
     return float(v) if wc._num(v) else None
 
 
+#: The P&L Summary's sources on 'This Month-BS & PL' (1-based rows; October
+#: 2026: D=row 13, E=14, F=22, H=23, I=107, K=109). Each past month's sheet
+#: ("September 2026") has the same rows.
+DRIVER_ROWS = {"interest_income": 13, "interest_expense": 14, "ftp_income": 22, "nfi": 23,
+               "opex": 107, "llp": 109}
+_FULL = ("January", "February", "March", "April", "May", "June", "July", "August",
+         "September", "October", "November", "December")
+
+
+def previous_totals(book, month, codes):
+    """The previous month's bank totals of the drivers (KES '000, YTD) from
+    the workbook's own sheet for that month ("September 2026", "Sept 2024",
+    "Dec 2025") over branch ``codes`` → dict with "pbt_ex_banca", or None.
+    October 2026: 1,760,585 → 1,969,688, the deck's 1,761 M → 1,970 M."""
+    y, m = (int(x) for x in month.split("-"))
+    y, m = (y, m - 1) if m > 1 else (y - 1, 12)
+    full = _FULL[m - 1]
+    names = {f"{full} {y}", f"{full[:3]} {y}", f"{full[:4]} {y}"}
+    sheet = next((s for s in book["tables"] if s.strip().lower() in {n.lower() for n in names}), None)
+    grid = book["tables"].get(sheet) if sheet else None
+    if not grid:
+        return None
+    wanted = {str(c) for c in codes}
+    cols = [j for j, v in enumerate(grid[0]) if wc._num(v) and str(int(v)) in wanted]
+    if not cols:
+        return None
+    out = {}
+    for key, row in DRIVER_ROWS.items():
+        r = grid[row - 1] if len(grid) >= row else []
+        out[key] = sum(float(r[j]) for j in cols if j < len(r) and wc._num(r[j]))
+    out["pbt_ex_banca"] = sum(out[k] for k in DRIVER_ROWS)
+    out["sheet"] = sheet
+    return out
+
+
 def dashboard(report, published=None, today=None):
     """The stored month as the dashboard reads it → {"branches", "total",
     "movement": {"months", "rows"}, "reconciliation"}. Amounts are KES '000,

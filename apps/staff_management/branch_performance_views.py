@@ -136,8 +136,12 @@ class BranchPerformanceView(APIView):
                 return Response({"detail": "No branch is assigned to your account."},
                                 status=403)
         board = ba.dashboard(stored.get("report") or {})
-        before = wc.saved(f"{ba.STORE}:{branch_deck._previous(month)}") or {}
-        previous = ba.dashboard(before.get("report") or {}).get("total") or None
+        # The previous month from the workbook's own sheet for it (stored with
+        # the month); else that month's own upload, when it is here.
+        previous = stored.get("previous_total")
+        if not previous:
+            before = wc.saved(f"{ba.STORE}:{branch_deck._previous(month)}") or {}
+            previous = ba.dashboard(before.get("report") or {}).get("total") or None
         data = branch_deck.build(board, month, previous, only=branch)
         name, year = branch_deck._month_words(month)
         resp = HttpResponse(
@@ -313,12 +317,21 @@ def check_and_save(data, file_name, who, apply):
     wc.save_file(f"{ba.STORE}:{month}", {
         "month": month, "report": report, "proof": summary,
         "published": ba.published_balances(book, month),
+        "previous_total": ba.previous_totals(book, month,
+                                             [b["code"] for b in board["branches"]]),
         "file_name": file_name, "loaded_by": who,
         "loaded_at": datetime.datetime.now().isoformat(timespec="seconds")},
         file_name, who)
+    # Finance's own bancassurance months (its "Bancassurance " tab) are the
+    # official ones: they fix those months; later ones come from the report.
+    from . import banca_commission as bc
+
+    seeded = bc.seed_from_workbook(book, month, who)
     # The same file is the branch managers' scorecard Operating Profit feed
     # (branch_accounts, one row a year) - one upload keeps both current.
     feed = scorecard_feed(data, file_name, who)
+    if seeded:
+        feed += f"\nBancassurance: Finance's months to {month} kept for {seeded} branches."
     return 200, {"applied": True, "proof": summary, "month": month,
                  "detail": head + "\nSaved.\n" + feed}
 

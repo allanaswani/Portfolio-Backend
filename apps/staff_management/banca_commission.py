@@ -113,19 +113,62 @@ def ytd(found, month):
             for c, months in found["branches"].items()}
 
 
-def save(found, who=""):
-    """Keep the year's months as read (the folder only ever holds the latest
-    report)."""
-    from . import workbook_cards as wc
-
-    wc.save_file(KIND.format(found["year"]), {
-        "report_date": found["report_date"].isoformat() if found["report_date"] else None,
-        "file": found["file"], "months": found["months"],
-        "branches": {c: {str(k): v for k, v in m.items()} for c, m in found["branches"].items()}},
-        found["file"], who)
-
-
 def saved(year):
+    """{"branches": {code: {"m": KES}}, "frozen": {"m": source}} or None."""
     from . import workbook_cards as wc
 
     return wc.saved(KIND.format(year))
+
+
+def _store(year, data, file_name, who):
+    from . import workbook_cards as wc
+
+    wc.save_file(KIND.format(year), data, file_name, who)
+
+
+def freeze(found, who=""):
+    """Fix each CLOSED month (before the report's own month) that is not yet
+    fixed, from this report. The report re-states every past month on each
+    run (8 Dec 2026 vs Finance's October tab: 92 of 220 branch-months equal,
+    January included), so a month is taken once - as Finance does when it
+    pastes the month - and never moved after. → the months fixed now."""
+    year, last = found["year"], (found["report_date"].month if found["report_date"] else 13)
+    data = saved(year) or {"branches": {}, "frozen": {}}
+    done = []
+    for m in found["months"]:
+        if m >= last or str(m) in data["frozen"]:
+            continue
+        for code, months in found["branches"].items():
+            data["branches"].setdefault(code, {})[str(m)] = months.get(m, 0.0)
+        data["frozen"][str(m)] = f"{found['file']}"
+        done.append(m)
+    if done:
+        _store(year, data, found["file"], who)
+    return done
+
+
+def seed_from_workbook(book, month, who=""):
+    """Finance's own months from the uploaded workbook's "Bancassurance " tab
+    (code in A, Jan..Dec in C..N) up to the workbook's ``month`` - these are
+    the official figures and replace anything read from a report."""
+    grid = book["tables"].get("Bancassurance ") or book["tables"].get("Bancassurance") or []
+    y, upto = (int(x) for x in month.split("-"))
+    data = saved(y) or {"branches": {}, "frozen": {}}
+    rows = 0
+    for row in grid[1:30]:
+        if not row or not isinstance(row[0], (int, float)) or isinstance(row[0], bool):
+            continue
+        code = str(int(row[0]))
+        if code not in BRANCHES:
+            continue
+        rows += 1
+        for m in range(1, upto + 1):
+            v = row[1 + m] if len(row) > 1 + m else None
+            data["branches"].setdefault(code, {})[str(m)] = float(v) if isinstance(
+                v, (int, float)) and not isinstance(v, bool) else 0.0
+    if not rows:
+        return 0
+    for m in range(1, upto + 1):
+        data["frozen"][str(m)] = "Finance workbook"
+    _store(y, data, f"Branch Accounts {month}", who)
+    return rows

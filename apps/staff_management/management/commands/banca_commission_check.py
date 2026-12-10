@@ -4,7 +4,7 @@ Summary, KES '000).
 
     python manage.py banca_commission_check --month 2026-10
     python manage.py banca_commission_check --month 2026-10 --file "/app/etl_attachments/bancassurance/Bancassurance report - 31-Oct-2026.xlsx"
-    python manage.py banca_commission_check --save      # keep the report's months
+    python manage.py banca_commission_check --save      # fix each closed month not yet fixed
 
 Read-only unless --save.
 """
@@ -47,8 +47,9 @@ class Command(BaseCommand):
         if opts["month"]:
             self._compare(found, opts["month"])
         if opts["save"]:
-            bc.save(found, "manage.py")
-            w(self.style.SUCCESS(f"Saved {found['year']}'s months from {found['file']}."))
+            done = bc.freeze(found, "manage.py")
+            w(self.style.SUCCESS(f"Fixed months {done} from {found['file']}." if done else
+                                 "No closed month left to fix - months already fixed are never moved."))
 
     def _compare(self, found, month):
         from apps.staff_management import branch_pl as ba
