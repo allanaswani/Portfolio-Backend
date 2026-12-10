@@ -35,16 +35,22 @@ import re
 
 MAP_FILE = os.path.join(os.path.dirname(__file__), "assets", "branch_gl_map.json")
 GROUPS = {
-    "interest_income": (8, 9, 11, 12),
+    "interest_income": (8, 9, 10, 11, 12),
     "interest_expense": (15, 16, 17),
     "nfi": tuple(range(24, 38)),
     "opex": tuple(range(44, 106)),
+    "provisions": (109,),
 }
+#: 'This Month-BS & PL' rows read from Credit's IFRS movement book, not a GL.
+STAGE3_ROW, LLP_ROW = 10, 109
+#: A branch column of the IFRS book is used only when it gives Finance's own
+#: closed figure (rows 10 and 109, to the KES '000) for this many branches.
+PROVEN_AT = 20
 NOT_IN_LAKE = [
-    ("FTP income", "Finance's FTP model (Branch FTP file)"),
+    ("FTP income", "Finance's FTP model (Branch FTP file). The FTP ETL's flat 12%/4% rule does not "
+                   "give Finance's figure: on October 2026 balances the rate Finance's FTP implies "
+                   "runs from 1.2% to 9.7% by branch."),
     ("Share of HQ income and HQ cost allocation", "Finance's cost allocation model (COST_ORIGI)"),
-    ("Loan loss provision and Stage 3 interest adjustment",
-     "Credit's IFRS movement report (bronze_db.b_ifrs_charge holds 4 test rows)"),
 ]
 _BSEG = re.compile(r"BSEG_(\d{2})-(\d{2})-(\d{2})$")
 
@@ -119,6 +125,116 @@ def read_bseg(name):
         "AND try_cast(kostl AS bigint) IS NOT NULL GROUP BY 1, 2", [name])}
 
 
+def _finance_codes():
+    """IFRS book branch names → Finance's branch code (22 branches)."""
+    from . import banca_commission as bc
+    from .bb_live_feeds import branch_key
+
+    out = {}
+    for code, name in bc.BRANCHES.items():
+        out[branch_key(name)] = code
+    return out
+
+
+def read_provisions(year, month, column):
+    """Credit's IFRS movement book (Postgres ``loans_mom_ifrs_movement``, a
+    month per ``eom_date``) by Finance branch code →
+    ({code: {"ytd_adj", "mtd_adj", "ytd_loss", "mtd_loss"}} in KES, the latest
+    month held up to ``month`` or None). Loss = P&L charge less interest
+    adjustment (Finance's Provisions tab: YTD Loan Loss = YTD P&L Charge -
+    YTD Int. Adj). ``mtd_*`` is None when the month itself is not loaded."""
+    from django.db import connection
+
+    from .bb_live_feeds import _place
+
+    assert column in ("branch", "branch2")
+    codes = _finance_codes()
+    start, this = datetime.date(year, 1, 1), datetime.date(year, month, 1)
+    with connection.cursor() as cur:
+        cur.execute(
+            f"SELECT {column}, eom_date, SUM(COALESCE(pl_charge, 0)), SUM(COALESCE(int_adj, 0)) "
+            f"FROM loans_mom_ifrs_movement WHERE eom_date >= %s AND eom_date <= %s GROUP BY 1, 2",
+            [start, this])
+        rows = cur.fetchall()
+    held = max((r[1] for r in rows), default=None)
+    out = {}
+    for name, eom, charge, adj in rows:
+        code = codes.get(_place(name) or "")
+        if code is None:
+            continue
+        o = out.setdefault(code, {"ytd_adj": 0.0, "ytd_loss": 0.0, "mtd_adj": 0.0, "mtd_loss": 0.0})
+        charge, adj = float(charge or 0), float(adj or 0)
+        o["ytd_adj"] += adj
+        o["ytd_loss"] += charge - adj
+        if eom == this:
+            o["mtd_adj"] += adj
+            o["mtd_loss"] += charge - adj
+    if held != this:
+        for o in out.values():
+            o["mtd_adj"] = o["mtd_loss"] = None
+    return out, held
+
+
+def provision_lines(found):
+    """KES amounts → {code: {row: (ytd, mtd)}} in KES '000, signed as Finance's
+    rows 10 (= -Int. Adj) and 109 (= -Loan Loss)."""
+    def k(v):
+        return None if v is None else -v / 1000
+    return {code: {STAGE3_ROW: (k(o["ytd_adj"]), k(o["mtd_adj"])),
+                   LLP_ROW: (k(o["ytd_loss"]), k(o["mtd_loss"]))} for code, o in found.items()}
+
+
+def finance_closed_month():
+    """Finance's latest closed month on the platform → (month, {code: {row: KES '000}})
+    for rows 10 and 109, or (None, {})."""
+    from . import branch_pl as ba
+    from . import workbook_cards as wc
+    from .models import BoWorkbookFile
+
+    kinds = sorted(k for k in BoWorkbookFile.objects.filter(
+        kind__startswith=f"{ba.STORE}:").values_list("kind", flat=True)
+        if re.fullmatch(rf"{ba.STORE}:\d{{4}}-\d{{2}}", k))
+    for kind in reversed(kinds):
+        grid = ((wc.saved(kind) or {}).get("report") or {}).get("This Month-BS & PL")
+        if not grid or len(grid) < LLP_ROW:
+            continue
+        out = {}
+        branches = gl_map()["branches"]
+        for j, code in enumerate(grid[0]):
+            c = _code(code)
+            if c not in branches:           # head office (100) and blanks are not branches
+                continue
+            vals = {}
+            for row in (STAGE3_ROW, LLP_ROW):
+                v = grid[row - 1][j] if j < len(grid[row - 1]) else None
+                vals[row] = float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else 0.0
+            out[c] = vals
+        return kind.split(":", 1)[1], out
+    return None, {}
+
+
+def provision_check():
+    """Which IFRS branch column gives Finance's closed rows 10 and 109 →
+    {"month", "column", "agree", "of", "proven", "by_column"}."""
+    month, fin = finance_closed_month()
+    if not month:
+        return {"month": None, "column": None, "agree": 0, "of": 0, "proven": False, "by_column": {}}
+    y, m = (int(x) for x in month.split("-"))
+    by_column = {}
+    for column in ("branch", "branch2"):
+        found, held = read_provisions(y, m, column)
+        ours = provision_lines(found)
+        agree = 0
+        for code, rows in fin.items():
+            mine = ours.get(code, {STAGE3_ROW: (0.0, None), LLP_ROW: (0.0, None)})
+            agree += all(abs(mine[r][0] - rows[r]) < 1 for r in (STAGE3_ROW, LLP_ROW))
+        by_column[column] = {"agree": agree, "held": held.isoformat() if held else None}
+    column = max(by_column, key=lambda c: by_column[c]["agree"])
+    agree = by_column[column]["agree"]
+    return {"month": month, "column": column, "agree": agree, "of": len(fin),
+            "proven": agree >= min(PROVEN_AT, len(fin)), "by_column": by_column}
+
+
 def bseg_files(year):
     return [r[0] for r in _rows(
         "SELECT DISTINCT source_file_name FROM delta.gold_db.sap_cost_data WHERE gjahr = ?",
@@ -145,10 +261,12 @@ def _add(*groups):
     return out
 
 
-def build(month, revenue, costs_ytd, costs_before, names=None):
+def build(month, revenue, costs_ytd, costs_before, names=None, provisions=None):
     """The board from what was read. ``revenue`` {(cc, gl, m): KES};
     ``costs_ytd`` / ``costs_before`` {(cc, gl): KES} for the month's BSEG
-    file and the previous month's (None in January or when there is none)."""
+    file and the previous month's (None in January or when there is none).
+    ``provisions``: {"lines": provision_lines(...), "month_held": bool}, or
+    None when the IFRS book is not proven against Finance."""
     y, m = (int(x) for x in month.split("-"))
     mp = gl_map()
     names = names or {}
@@ -175,15 +293,27 @@ def build(month, revenue, costs_ytd, costs_before, names=None):
                 lines[ln["row"]] = (
                     None if ytd is None else sign * ytd / 1000,
                     None if ytd is None or before is None else sign * (ytd - before) / 1000)
+        if provisions is None:
+            for row in (STAGE3_ROW, LLP_ROW):
+                lines[row] = (None, None)
+        else:
+            none = (0.0, 0.0 if provisions["month_held"] else None)
+            mine = provisions["lines"].get(code, {})
+            for row in (STAGE3_ROW, LLP_ROW):
+                lines[row] = mine.get(row, none)
         groups = {g: _group([lines[r] for r in rows if r in lines]) for g, rows in GROUPS.items()}
         groups["nii"] = _add(groups["interest_income"], groups["interest_expense"])
         groups["operating_profit"] = _add(groups["nii"], groups["nfi"], groups["opex"])
+        groups["profit_after_provisions"] = _add(groups["operating_profit"], groups["provisions"])
+        detail = [(ln["row"], ln["line"]) for ln in mp["lines"] if ln["row"] <= 105]
+        detail.insert(2, (STAGE3_ROW, "Stage 3 Interest Adjustment"))
+        detail.append((LLP_ROW, "Loan loss provision"))
         branches.append({
             "code": code, "name": names.get(code, code), "groups": groups,
-            "lines": [{"row": ln["row"], "line": ln["line"], "ytd": lines[ln["row"]][0],
-                       "mtd": lines[ln["row"]][1]} for ln in mp["lines"] if ln["row"] <= 105]})
+            "lines": [{"row": r, "line": name, "ytd": lines[r][0], "mtd": lines[r][1]}
+                      for r, name in detail]})
     total = {g: _add(*[b["groups"][g] for b in branches])
-             for g in list(GROUPS) + ["nii", "operating_profit"]}
+             for g in list(GROUPS) + ["nii", "operating_profit", "profit_after_provisions"]}
     branches.sort(key=lambda b: -(b["groups"]["operating_profit"]["ytd"] or 0))
     return {"month": month, "branches": branches, "total": total,
             "not_in_lake": [{"line": a, "source": b} for a, b in NOT_IN_LAKE]}
@@ -208,11 +338,26 @@ def compute(month):
         prev = pick_file(files, datetime.date(y, m, 1) - datetime.timedelta(days=1))
         before = read_bseg(prev) if prev else None
     names = {code: name.title() for code, name in bc.BRANCHES.items()}
-    board = build(month, revenue, costs, before, names)
+    check = provision_check()
+    provisions, held = None, None
+    if check["proven"]:
+        found, held = read_provisions(y, m, check["column"])
+        provisions = {"lines": provision_lines(found),
+                      "month_held": held == datetime.date(y, m, 1)}
+    board = build(month, revenue, costs, before, names, provisions)
+    board["provision_check"] = check
+    if not check["proven"]:
+        board["not_in_lake"].append({
+            "line": "Loan loss provision and Stage 3 interest adjustment",
+            "source": (f"Credit's IFRS movement book is loaded, but read by branch it gives Finance's "
+                       f"{check['month']} figure for {check['agree']} of {check['of']} branches - "
+                       f"not shown until it agrees" if check["month"] else
+                       "no closed Finance month on the platform to check the IFRS book against")})
     board["as_at"] = {
         "income": latest.isoformat() if latest else None,
         "costs": bseg_date(this).isoformat() if this else None,
         "costs_file": this, "costs_previous_file": prev,
+        "provisions": held.isoformat() if held else None,
         "read_at": datetime.datetime.now().isoformat(timespec="seconds"),
     }
     return board

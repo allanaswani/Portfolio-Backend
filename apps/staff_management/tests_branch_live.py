@@ -54,6 +54,62 @@ class BuildTests(SimpleTestCase):
         self.assertTrue(kit["groups"]["opex"]["mtd_complete"])
 
 
+class ProvisionTests(SimpleTestCase):
+    def test_lines_are_finance_signs_in_thousands(self):
+        lines = bl.provision_lines({"16": {"ytd_adj": 2_179_340.68, "mtd_adj": None,
+                                           "ytd_loss": 12_099_965.24, "mtd_loss": None}})
+        self.assertAlmostEqual(lines["16"][bl.STAGE3_ROW][0], -2179.34068)
+        self.assertAlmostEqual(lines["16"][bl.LLP_ROW][0], -12099.96524)
+        self.assertIsNone(lines["16"][bl.LLP_ROW][1])
+
+    def test_board_with_and_without_provisions(self):
+        revenue = {("16", "400010001", 10): 100_000.0}
+        prov = {"lines": {"16": {bl.STAGE3_ROW: (-2.0, -1.0), bl.LLP_ROW: (-10.0, -4.0)}}, "month_held": True}
+        kit = next(x for x in bl.build("2026-10", revenue, {}, {}, None, prov)["branches"] if x["code"] == "16")
+        self.assertEqual(kit["groups"]["interest_income"]["ytd"], 98.0)      # 100 less Stage 3
+        self.assertEqual(kit["groups"]["provisions"]["ytd"], -10.0)
+        self.assertEqual(kit["groups"]["profit_after_provisions"]["ytd"], 88.0)
+        self.assertTrue(kit["groups"]["profit_after_provisions"]["ytd_complete"])
+        bare = next(x for x in bl.build("2026-10", revenue, {}, {})["branches"] if x["code"] == "16")
+        self.assertFalse(bare["groups"]["interest_income"]["ytd_complete"])
+        self.assertIsNone(bare["groups"]["provisions"]["ytd"])
+
+    def test_check_picks_the_column_that_gives_finance(self):
+        fin = {"16": {bl.STAGE3_ROW: -2.0, bl.LLP_ROW: -10.0}, "17": {bl.STAGE3_ROW: 0.0, bl.LLP_ROW: -5.0}}
+        good = {"16": {"ytd_adj": 2000.0, "ytd_loss": 10_000.0, "mtd_adj": 0.0, "mtd_loss": 0.0},
+                "17": {"ytd_adj": 0.0, "ytd_loss": 5_000.0, "mtd_adj": 0.0, "mtd_loss": 0.0}}
+        with mock.patch.object(bl, "finance_closed_month", return_value=("2026-10", fin)), \
+                mock.patch.object(bl, "read_provisions",
+                                  side_effect=lambda y, m, c: (good if c == "branch2" else {}, None)):
+            check = bl.provision_check()
+        self.assertEqual(check["column"], "branch2")
+        self.assertEqual(check["agree"], 2)
+        self.assertTrue(check["proven"])                 # all of a 2-branch month
+        with mock.patch.object(bl, "finance_closed_month", return_value=(None, {})):
+            self.assertFalse(bl.provision_check()["proven"])
+
+
+class ReadProvisionsTests(TestCase):
+    def test_sums_the_ifrs_book_by_finance_branch(self):
+        from apps.portfolio.models import LoansMomIFRSMovement
+
+        for eom, branch, charge, adj in [
+                (datetime.date(2026, 9, 1), "KITENGELA", 1000.0, 100.0),
+                (datetime.date(2026, 10, 1), "KITENGELA BRANCH", 500.0, 50.0),
+                (datetime.date(2026, 10, 1), "THIKA ROAD MALL-TRM", 200.0, 0.0),
+                (datetime.date(2026, 10, 1), "SPECIAL ASSETS", 9999.0, 0.0)]:
+            LoansMomIFRSMovement.objects.create(eom_date=eom, lns_account="1", branch=branch,
+                                                branch2=branch, pl_charge=charge, int_adj=adj)
+        found, held = bl.read_provisions(2026, 10, "branch")
+        self.assertEqual(held, datetime.date(2026, 10, 1))
+        self.assertEqual(found["16"], {"ytd_adj": 150.0, "ytd_loss": 1350.0, "mtd_adj": 50.0, "mtd_loss": 450.0})
+        self.assertEqual(found["260"]["ytd_loss"], 200.0)
+        self.assertEqual(len(found), 2)                          # SPECIAL ASSETS is no branch
+        nov, held = bl.read_provisions(2026, 11, "branch")
+        self.assertEqual(held, datetime.date(2026, 10, 1))
+        self.assertIsNone(nov["16"]["mtd_loss"])                 # November not loaded
+
+
 class ViewTests(TestCase):
     def setUp(self):
         self.user = User.objects.create_user("fin", password="x")
