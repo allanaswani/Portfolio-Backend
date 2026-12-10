@@ -20,6 +20,8 @@ class Command(BaseCommand):
         parser.add_argument("--month", default="", help="YYYY-MM stored Branch P&L month")
         parser.add_argument("--file", default="")
         parser.add_argument("--save", action="store_true")
+        parser.add_argument("--months", action="store_true",
+                            help="print each branch's commission month by month")
 
     def handle(self, *args, **opts):
         path = opts["file"] or bc.latest_report()
@@ -37,6 +39,11 @@ class Command(BaseCommand):
         missing = sorted(set(bc.BRANCHES) - set(found["branches"]), key=int)
         if missing:
             w(f"Branches not found in the report: {[bc.BRANCHES[c] for c in missing]}")
+        if opts["months"]:
+            w("code " + " ".join(f"{bc.MONTHS[m - 1]:>9}" for m in found["months"]))
+            for code in sorted(found["branches"], key=int):
+                row = found["branches"][code]
+                w(f"{code:>4} " + " ".join(f"{row.get(m, 0):>9,.0f}" for m in found["months"]))
         if opts["month"]:
             self._compare(found, opts["month"])
         if opts["save"]:
