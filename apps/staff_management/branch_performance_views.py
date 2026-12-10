@@ -82,6 +82,8 @@ class BranchPerformanceView(APIView):
         stored = wc.saved(f"{ba.STORE}:{month}") or {}
         if request.query_params.get("download") == "xlsx":
             return self._download(request, ba, stored, month)
+        if request.query_params.get("download") == "pptx":
+            return self._deck(request, ba, stored, month)
         today, daily_error = {}, ""
         try:
             today = ba.branch_balances()
@@ -116,6 +118,34 @@ class BranchPerformanceView(APIView):
                                         "balances, internal and virtual accounts out. Loans: "
                                         "loan_daily_balance_movement by branch code. Postgres, "
                                         "latest day - set beside Finance's published month-end.")})
+
+    @staticmethod
+    def _deck(request, ba, stored, month):
+        """``?download=pptx``: the Branch Financials deck Finance shares -
+        PBT before HQ costs, key ratios, drivers (from the previous month
+        when it is stored). A branch manager's deck has their branch only."""
+        from django.http import HttpResponse
+
+        from . import branch_deck
+        from . import workbook_cards as wc
+
+        branch = None
+        if not _sees_whole_bank(request.user):
+            branch = _my_branch(request.user)
+            if not branch:
+                return Response({"detail": "No branch is assigned to your account."},
+                                status=403)
+        board = ba.dashboard(stored.get("report") or {})
+        before = wc.saved(f"{ba.STORE}:{branch_deck._previous(month)}") or {}
+        previous = ba.dashboard(before.get("report") or {}).get("total") or None
+        data = branch_deck.build(board, month, previous, only=branch)
+        name, year = branch_deck._month_words(month)
+        resp = HttpResponse(
+            data,
+            content_type="application/vnd.openxmlformats-officedocument.presentationml.presentation")
+        resp["Content-Disposition"] = (f'attachment; filename="Branch Accounts {name} {year}'
+                                       + (f" - branch {branch}" if branch else "") + '.pptx"')
+        return resp
 
     @staticmethod
     def _download(request, ba, stored, month):

@@ -360,6 +360,7 @@ PL_FIELDS = (
     ("eom weighted deposit rate", "deposit_rate"),
     ("eom weighted loan rate", "loan_rate"),
     ("interest rate spread", "spread"),
+    ("stage 3 int adjustment", "stage3_adjustment"),
     ("stage 3 adjusted weighted rate", "stage3_loan_rate"),
     ("npl ratio", "npl_ratio"),
     ("cost of risk", "cost_of_risk"),

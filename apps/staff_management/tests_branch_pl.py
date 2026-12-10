@@ -138,6 +138,16 @@ class BranchPerformanceScreenTests(TestCase):
         codes = [row[1] for row in wb["P&L Summary"].iter_rows(min_row=2, values_only=True)]
         self.assertEqual(codes, [200])
 
+    def test_deck_download(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        self.client.post(self.URL + "upload/", {"file": SimpleUploadedFile("ba.xlsx", workbook()),
+                                                "apply": "1"}, format="multipart")
+        r = self.client.get(self.URL + "?download=pptx")
+        self.assertEqual(r.status_code, 200)
+        self.assertIn("Branch Accounts October 2026.pptx", r["Content-Disposition"])
+        self.assertTrue(r.content.startswith(b"PK"))
+
     def test_branch_manager_with_no_branch_sees_nothing(self):
         from django.contrib.auth.models import Group, User
         from django.core.files.uploadedfile import SimpleUploadedFile
