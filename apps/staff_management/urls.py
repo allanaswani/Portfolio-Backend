@@ -26,6 +26,7 @@ urlpatterns = [
     path("scorecard-automation/", include("apps.staff_management.scorecard_automation.urls")),
     path("branch-performance/upload/", bp.BranchPerformanceUploadView.as_view()),
     path("branch-performance/trial-balance/", bp.SapTrialBalanceView.as_view()),
+    path("branch-performance/live/", bp.BranchLiveView.as_view()),
     path("branch-performance/", bp.BranchPerformanceView.as_view()),
 
     # ── Commission input files: emailed workbooks the DSR commission run reads ─

@@ -64,6 +64,46 @@ def _months():
     return sorted((m for m in found if re.fullmatch(r"\d{4}-\d{2}", m)), reverse=True)
 
 
+def _live_months(today=None):
+    """Every month of this year to this one, newest first, and last year's."""
+    today = today or datetime.date.today()
+    out = [f"{today.year}-{m:02d}" for m in range(today.month, 0, -1)]
+    return out + [f"{today.year - 1}-{m:02d}" for m in range(12, 0, -1)]
+
+
+class BranchLiveView(APIView):
+    """GET ``branch-performance/live/?month=YYYY-MM`` (default this month):
+    the branch P&L read from the lake by Finance's GL Mapping - see
+    :mod:`branch_live`. No upload. A branch manager gets their own branch."""
+    permission_classes = [IsAuthenticated, InGroup(*READERS)]
+
+    def get(self, request):
+        from . import branch_live
+
+        months = _live_months()
+        month = request.query_params.get("month") or months[0]
+        if month not in months:
+            return Response({"detail": "Unknown month."}, status=400)
+        try:
+            board = branch_live.board(month)
+        except Exception as exc:  # noqa: BLE001 - say why, never a bare 500
+            return Response({"months": months, "month": month, "board": None,
+                             "detail": f"The lake could not be read ({type(exc).__name__}: {exc})."})
+        if board is None:
+            return Response({"months": months, "month": month, "board": None, "preparing": True,
+                             "detail": "Reading the lake for this month - it fills in within a minute or two."})
+        whole = _sees_whole_bank(request.user)
+        mine = _my_branch(request.user)
+        board = dict(board)
+        if not whole:
+            if not mine:
+                return Response({"months": months, "month": month, "board": None,
+                                 "detail": "No branch is assigned to your account."})
+            board["branches"] = [b for b in board["branches"] if b["code"] == mine]
+        return Response({"months": months, "month": month, "board": board,
+                         "scope": "bank" if whole else "branch", "my_branch": mine})
+
+
 class BranchPerformanceView(APIView):
     permission_classes = [IsAuthenticated, InGroup(*READERS)]
 
