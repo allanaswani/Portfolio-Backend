@@ -309,3 +309,55 @@ def scorecard_feed(data, file_name, who):
     branch_accounts.save(found, file_name, who)
     return (f"Branch managers' scorecards updated: Operating Profit to "
             f"{found['year']}-{int(found['latest_month']):02d}, {len(found['ytd'])} branches.")
+
+class SapTrialBalanceView(APIView):
+    """DWH MVP2 "Ingest the SAP Trial Balance".
+
+    GET              the reporting dates loaded (count, total, flags, who, when).
+    POST file, date  check the SAP trial balance by cost centre for ``date``
+                     (YYYY-MM-DD); with ``apply`` store it, with ``replace``
+                     replace that date's load. See sap_tb.py."""
+    permission_classes = [IsAuthenticated, InGroup(*LOADERS)]
+    parser_classes = [MultiPartParser, FormParser]
+    MAX_BYTES = 40 * 1024 * 1024
+
+    def get(self, request):
+        from .models import SapTrialBalanceLoad
+
+        return Response({"loads": [
+            {"reporting_date": l.reporting_date.isoformat(), "file_name": l.file_name,
+             "record_count": l.record_count, "total_amount": float(l.total_amount),
+             "duplicate_count": l.duplicate_count, "incomplete_count": l.incomplete_count,
+             "unassigned_count": l.unassigned_count,
+             "loaded_by": l.loaded_by, "loaded_at": l.loaded_at.isoformat(timespec="seconds"),
+             "sha256": l.sha256}
+            for l in SapTrialBalanceLoad.objects.all()]})
+
+    def post(self, request):
+        from . import sap_tb
+
+        upload = request.FILES.get("file")
+        if upload is None:
+            return Response({"file": "Choose the SAP trial balance file."}, status=400)
+        if upload.size > self.MAX_BYTES:
+            return Response({"file": "That file is over 40 MB."}, status=400)
+        flag = lambda k: str(request.data.get(k, "")).lower() in ("1", "true", "yes")  # noqa: E731
+        try:
+            date = sap_tb.parse_date(request.data.get("date", ""))
+            found = sap_tb.read(upload.read(), upload.name)
+            detail = sap_tb.summary(found, date)
+            body = {"applied": False, "reporting_date": date.isoformat(),
+                    "record_count": found["record_count"], "total_amount": float(found["total"]),
+                    "duplicate_count": found["duplicates"],
+                    "incomplete_count": found["incomplete"],
+                    "unassigned_count": found["unassigned"], "branches": found["branches"]}
+            if not flag("apply"):
+                return Response(dict(body, detail=detail + "\nNothing has been saved yet."))
+            sap_tb.save(found, date, upload.name, getattr(request.user, "username", ""),
+                        replace=flag("replace"))
+        except sap_tb.TrialBalanceError as exc:
+            return Response({"applied": False, "detail": str(exc)}, status=400)
+        except Exception as exc:  # noqa: BLE001 - the reason is the answer
+            return Response({"applied": False,
+                             "detail": f"The file could not be read: {exc}"}, status=400)
+        return Response(dict(body, applied=True, detail=detail + "\nSaved."))

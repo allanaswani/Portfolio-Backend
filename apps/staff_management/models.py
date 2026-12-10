@@ -2142,3 +2142,55 @@ class ScSalesCodeChange(models.Model):
 
     def __str__(self):
         return f"{self.username}: {self.old_code} -> {self.new_code}"
+
+
+class SapTrialBalanceLoad(models.Model):
+    """One reporting date's SAP-FI trial balance by cost centre, as loaded
+    (DWH MVP2 "Ingest the SAP Trial Balance"). The file is the SAP cost-centre
+    export Finance pastes into the Raw TB tab of the Branch Accounts workbook:
+    GL, GL NAME, NAME, Cost Centers, Cost Centers Name, Act. Costs. One load a
+    date; ``sha256`` and each line's ``source_row`` keep it traceable to the
+    file."""
+
+    reporting_date = models.DateField(unique=True)
+    file_name = models.CharField(max_length=255)
+    sha256 = models.CharField(max_length=64)
+    record_count = models.IntegerField()
+    total_amount = models.DecimalField(max_digits=22, decimal_places=2)
+    duplicate_count = models.IntegerField(default=0)
+    incomplete_count = models.IntegerField(default=0)
+    unassigned_count = models.IntegerField(default=0)
+    loaded_by = models.CharField(max_length=150, blank=True, default="")
+    loaded_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        managed = True
+        db_table = "sap_trial_balance_load"
+        ordering = ["-reporting_date"]
+
+    def __str__(self):
+        return f"SAP TB {self.reporting_date} ({self.record_count} lines)"
+
+
+class SapTrialBalanceLine(models.Model):
+    """One line of a loaded SAP trial balance. ``branch_code`` is the cost
+    centre when the cost centre is a branch (Finance's branch codes are the
+    branch cost centres), else empty. ``flag``: "" clean, "duplicate" (the
+    whole line repeats an earlier one in the same file), "incomplete" (no GL
+    or no amount), "unassigned" (no cost centre: SAP's "Not assigned")."""
+
+    load = models.ForeignKey(SapTrialBalanceLoad, on_delete=models.CASCADE, related_name="lines")
+    source_row = models.IntegerField()
+    gl_account = models.CharField(max_length=20, db_index=True)
+    gl_name = models.CharField(max_length=255, blank=True, default="")
+    name = models.CharField(max_length=255, blank=True, default="")
+    cost_centre = models.CharField(max_length=20, blank=True, default="", db_index=True)
+    cost_centre_name = models.CharField(max_length=255, blank=True, default="")
+    branch_code = models.CharField(max_length=10, blank=True, default="", db_index=True)
+    amount = models.DecimalField(max_digits=22, decimal_places=2, null=True)
+    flag = models.CharField(max_length=12, blank=True, default="")
+
+    class Meta:
+        managed = True
+        db_table = "sap_trial_balance_line"
+        ordering = ["load", "source_row"]
