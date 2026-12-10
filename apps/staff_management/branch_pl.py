@@ -180,7 +180,67 @@ def evaluate(book, sheet, r, c, shared):
 #: Months are stored as "branch_pl:YYYY-MM". NOT "branch_accounts:" - that prefix is
 #: the branch managers' Operating Profit feed (branch_accounts.KIND, one row a year).
 STORE = "branch_pl"
-SHOWN = ("P&L Summary", "Branch_PBT_Movement", "Graph")
+#: "This Month-BS & PL" is the branch balance sheet and P&L the spec lists as an
+#: output; months loaded before 10 Dec 2026 were stored without it.
+SHOWN = ("P&L Summary", "Branch_PBT_Movement", "Graph", "This Month-BS & PL")
+#: Sheet name in the download for each stored sheet, in this order.
+DOWNLOAD_SHEETS = (("P&L Summary", "P&L Summary"),
+                   ("This Month-BS & PL", "Balance Sheet & P&L"),
+                   ("Branch_PBT_Movement", "Branch PBT Movement"),
+                   ("Graph", "Graph"))
+
+
+def _branch_only(grid, code):
+    """A sheet keeping only its heading rows (down to the "Branch Code" row),
+    the rows of branch ``code`` and the bank's Total row - or None when the
+    sheet has no "Branch Code" heading to tell branches apart."""
+    head = next((i for i, r in enumerate(grid[:10])
+                 if any(str(v or "").strip().lower() == "branch code" for v in r)), None)
+    if head is None:
+        return None
+    col = [str(v or "").strip().lower() for v in grid[head]].index("branch code")
+    keep = [list(r) for r in grid[:head + 1]]
+    for row in grid[head + 1:]:
+        v = row[col] if len(row) > col else None
+        if wc._num(v) and str(int(v)) == str(code):
+            keep.append(list(row))
+        elif any(str(x or "").strip().lower() == "total" for x in row):
+            keep.append(list(row))
+            break
+    return keep
+
+
+def download(report, month, branch=None):
+    """The month's report as an .xlsx (bytes): the stored sheets as Finance's
+    workbook lays them out, values with every formula worked out.
+
+    ``branch`` (a branch code) is a branch manager's file: each sheet keeps
+    its headings, that branch's rows and the bank Total only, and a sheet
+    that cannot be split by branch is left out - no other branch's figure
+    is in the file."""
+    import io
+
+    from openpyxl import Workbook
+
+    wb = Workbook()
+    wb.remove(wb.active)
+    for key, title in DOWNLOAD_SHEETS:
+        grid = report.get(key)
+        if not grid:
+            continue
+        if branch is not None:
+            grid = _branch_only(grid, branch)
+            if grid is None:
+                continue
+        ws = wb.create_sheet(title)
+        for row in grid:
+            ws.append([v if isinstance(v, (int, float, str)) or v is None else str(v)
+                       for v in row])
+    if not wb.sheetnames:
+        wb.create_sheet("Empty").append(["Nothing is stored for this month."])
+    out = io.BytesIO()
+    wb.save(out)
+    return out.getvalue()
 
 
 def workbook_month(book):

@@ -104,6 +104,40 @@ class BranchPerformanceScreenTests(TestCase):
         self.assertEqual(shown["branch_count"], 2)
         self.assertEqual(shown["dashboard"]["reconciliation"], [])
 
+    def test_download_whole_bank_and_branch_manager_own_branch_only(self):
+        """Finance downloads every report sheet, the balance sheet included;
+        a branch manager's file has their branch and the bank total only."""
+        from django.contrib.auth.models import Group, User
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from openpyxl import load_workbook
+        from apps.portfolio.models import Profile
+
+        self.client.post(self.URL + "upload/", {"file": SimpleUploadedFile("ba.xlsx", workbook()),
+                                                "apply": "1"}, format="multipart")
+        r = self.client.get(self.URL + "?download=xlsx")
+        self.assertEqual(r.status_code, 200)
+        self.assertIn("Branch Performance 2026-10.xlsx", r["Content-Disposition"])
+        wb = load_workbook(io.BytesIO(r.content))
+        self.assertEqual(wb.sheetnames, ["P&L Summary", "Balance Sheet & P&L",
+                                         "Branch PBT Movement"])
+        rows = list(wb["P&L Summary"].iter_rows(values_only=True))
+        self.assertEqual([row[1] for row in rows[1:3]], [200, 20])
+        self.assertEqual(rows[1][2], 100)                  # computed, not the formula
+        self.assertEqual(wb["Balance Sheet & P&L"]["B2"].value, 100)
+
+        bm = User.objects.create_user("rehani.bm2")
+        bm.groups.add(Group.objects.get_or_create(name="branch_portfolio")[0])
+        Profile.objects.update_or_create(user=bm, defaults={"branch": "REHANI BRANCH"})
+        self.client.force_authenticate(bm)
+        r = self.client.get(self.URL + "?download=xlsx")
+        self.assertEqual(r.status_code, 200)
+        wb = load_workbook(io.BytesIO(r.content))
+        # The balance sheet has branches as columns, so it cannot be split
+        # by branch and is left out of a branch manager's file.
+        self.assertEqual(wb.sheetnames, ["P&L Summary"])
+        codes = [row[1] for row in wb["P&L Summary"].iter_rows(min_row=2, values_only=True)]
+        self.assertEqual(codes, [200])
+
     def test_branch_manager_with_no_branch_sees_nothing(self):
         from django.contrib.auth.models import Group, User
         from django.core.files.uploadedfile import SimpleUploadedFile

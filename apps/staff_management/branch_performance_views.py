@@ -80,6 +80,8 @@ class BranchPerformanceView(APIView):
                                  name__in=LOADERS).exists(),
                              "detail": "No month is loaded yet."})
         stored = wc.saved(f"{ba.STORE}:{month}") or {}
+        if request.query_params.get("download") == "xlsx":
+            return self._download(request, ba, stored, month)
         today, daily_error = {}, ""
         try:
             today = ba.branch_balances()
@@ -114,6 +116,27 @@ class BranchPerformanceView(APIView):
                                         "balances, internal and virtual accounts out. Loans: "
                                         "loan_daily_balance_movement by branch code. Postgres, "
                                         "latest day - set beside Finance's published month-end.")})
+
+    @staticmethod
+    def _download(request, ba, stored, month):
+        """``?download=xlsx``: the month's P&L Summary, Balance Sheet & P&L,
+        Branch PBT Movement and Graph as an Excel file. A branch manager's
+        file holds their own branch (and the bank total) only."""
+        from django.http import HttpResponse
+
+        branch = None
+        if not _sees_whole_bank(request.user):
+            branch = _my_branch(request.user)
+            if not branch:
+                return Response({"detail": "No branch is assigned to your account."},
+                                status=403)
+        data = ba.download(stored.get("report") or {}, month, branch=branch)
+        name = (f"Branch Performance {month}" + (f" - branch {branch}" if branch else "")
+                + ".xlsx")
+        resp = HttpResponse(
+            data, content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        resp["Content-Disposition"] = f'attachment; filename="{name}"'
+        return resp
 
 
 #: A check's state is a row in the shared database (BoWorkbookFile), not the
