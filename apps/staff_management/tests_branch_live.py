@@ -89,6 +89,38 @@ class ProvisionTests(SimpleTestCase):
             self.assertFalse(bl.provision_check()["proven"])
 
 
+class SummaryTests(SimpleTestCase):
+    def test_month_by_month_lines(self):
+        revenue = {("16", "400010001", 1): 10_000.0, ("16", "400010001", 2): 20_000.0,
+                   ("16", "600110001", 2): -5_000.0}
+        costs = {("16", "700010001"): 7_000.0}                                   # year to date
+        prov = {"by_code": {"16": {1: (0.0, 1_000.0), 2: (0.0, 500.0)}}, "months_held": {1, 2}}
+        s = bl.summary("2026-02", revenue, costs, prov)
+        self.assertEqual(s["months"], ["2026-01", "2026-02"])
+        lines = {ln["line"]: ln for ln in s["branches"]["16"]}
+        self.assertEqual(lines["Total interest income"]["monthly"], [10.0, 20.0])
+        # lease-liability interest (row 16) is a GL 7 cost: interest expense has no months
+        self.assertEqual(lines["Interest expense"]["monthly"], [None, None])
+        self.assertEqual(lines["Net interest income"]["monthly"], [None, None])
+        self.assertEqual(lines["Net interest income"]["ytd"], 25.0)
+        self.assertEqual(lines["Staff costs"]["monthly"], [None, None])          # no posting period
+        self.assertEqual(lines["Staff costs"]["ytd"], -7.0)
+        self.assertEqual(lines["Profit before provisions"]["monthly"], [None, None])
+        self.assertEqual(lines["Profit before provisions"]["ytd"], 18.0)
+        self.assertEqual(lines["Loan loss provision"]["monthly"], [-1.0, -0.5])
+        self.assertEqual(lines["Profit after provisions"]["ytd"], 16.5)
+        self.assertTrue(lines["Profit after provisions"]["ytd_complete"])
+
+    def test_unknown_parts(self):
+        prov = {"by_code": {"16": {1: (0.0, 1_000.0)}}, "months_held": {1}}   # February not loaded
+        s = bl.summary("2026-02", {("16", "400010001", 1): 10_000.0}, None, prov)
+        lines = {ln["line"]: ln for ln in s["branches"]["16"]}
+        self.assertEqual(lines["Loan interest income"]["monthly"], [10.0, None])  # Stage 3 Feb unknown
+        self.assertEqual(lines["Interest on overdrafts"]["monthly"], [0.0, 0.0])
+        self.assertIsNone(lines["Staff costs"]["ytd"])                           # no cost file
+        self.assertFalse(lines["Profit after provisions"]["ytd_complete"])
+
+
 class ReadProvisionsTests(TestCase):
     def test_sums_the_ifrs_book_by_finance_branch(self):
         from apps.portfolio.models import LoansMomIFRSMovement
@@ -102,12 +134,45 @@ class ReadProvisionsTests(TestCase):
                                                 branch2=branch, pl_charge=charge, int_adj=adj)
         found, held = bl.read_provisions(2026, 10, "branch")
         self.assertEqual(held, datetime.date(2026, 10, 1))
-        self.assertEqual(found["16"], {"ytd_adj": 150.0, "ytd_loss": 1350.0, "mtd_adj": 50.0, "mtd_loss": 450.0})
+        self.assertEqual(found["16"], {"ytd_adj": 150.0, "ytd_loss": 1350.0, "mtd_adj": 50.0, "mtd_loss": 450.0,
+                                     "by_month": {9: [100.0, 900.0], 10: [50.0, 450.0]}})
         self.assertEqual(found["260"]["ytd_loss"], 200.0)
         self.assertEqual(len(found), 2)                          # SPECIAL ASSETS is no branch
         nov, held = bl.read_provisions(2026, 11, "branch")
         self.assertEqual(held, datetime.date(2026, 10, 1))
         self.assertIsNone(nov["16"]["mtd_loss"])                 # November not loaded
+
+    def test_loan_balances_and_npl(self):
+        from apps.portfolio.models import LoansMomIFRSMovement
+
+        for eom, branch, gross, grade in [
+                (datetime.date(2026, 9, 1), "KITENGELA", 999.0, "NORMAL"),
+                (datetime.date(2026, 10, 1), "KITENGELA BRANCH", 1000.0, "NORMAL"),
+                (datetime.date(2026, 10, 1), "KITENGELA", 300.0, " loss "),
+                (datetime.date(2026, 10, 1), "KITENGELA", 200.0, "WATCH"),
+                (datetime.date(2026, 10, 1), "SPECIAL ASSETS", 9999.0, "LOSS")]:
+            LoansMomIFRSMovement.objects.create(eom_date=eom, lns_account="1", branch=branch,
+                                                branch2=branch, current_gross=gross, current_grade=grade)
+        eom, loans = bl.read_loans(2026, 12, "branch")           # latest month held: October
+        self.assertEqual(eom, datetime.date(2026, 10, 1))
+        self.assertEqual(loans, {"16": {"balance": 1500.0, "npl": 300.0}})
+
+
+class BalanceCheckTests(TestCase):
+    def test_agreement_with_finance_published(self):
+        published = {"16": {"deposits": 1_000_000.0, "loans": -2_000_000.0},
+                     "17": {"deposits": 1_000_000.0, "loans": 500_000.0}}
+        deps = {"16": {"balance": 1_000_500.0, "rate": 0.05}, "17": {"balance": 1_200_000.0, "rate": 0.04}}
+        loans = {"16": {"balance": 2_000_000.0, "npl": 0.0}}
+        with mock.patch.object(bl, "finance_published", return_value=("2026-10", published)), \
+                mock.patch.object(bl, "read_deposits", return_value=(datetime.date(2026, 10, 31), deps)), \
+                mock.patch.object(bl, "read_loans", return_value=(datetime.date(2026, 10, 1), loans)):
+            c = bl.balance_check("branch")
+        self.assertEqual(c["month"], "2026-10")
+        self.assertEqual(c["deposits_agree"], 1)                 # 16 within 0.1%, 17 is 20% off
+        self.assertEqual(c["loans_agree"], 1)                    # Finance's sign is ignored
+        self.assertEqual(c["branches"]["17"]["loans"], (None, 500_000.0))
+        self.assertEqual(c["of"], 22)
 
 
 class ViewTests(TestCase):

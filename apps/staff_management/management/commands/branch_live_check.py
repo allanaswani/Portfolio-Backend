@@ -39,3 +39,19 @@ class Command(BaseCommand):
         style = self.style.SUCCESS if check["proven"] else self.style.WARNING
         w(style(f"\nUsed in the live P&L: {'yes, by ' + check['column'] if check['proven'] else 'no'} "
                 f"({check['agree']} of {check['of']}; needs {bl.PROVEN_AT})."))
+        for column in ("branch", "branch2"):
+            bc = bl.balance_check(column)
+            if not bc["month"]:
+                w("\nFinance's published balances are not stored with its closed month.")
+                break
+            w(f"\nMonth-end balances at {bc['month']}, KES millions (loans by IFRS {column}):")
+            w(f"{'code':>5} {'Fin deposits':>13} {'ours':>10} {'Fin loans':>11} {'ours':>10}")
+            for code, row in sorted(bc["branches"].items(), key=lambda kv: int(kv[0])):
+                cells = []
+                for k in ("deposits", "loans"):
+                    ours, theirs = row[k]
+                    cells += ["-" if theirs is None else f"{theirs / 1e6:,.1f}",
+                              "-" if ours is None else f"{ours / 1e6:,.1f}"]
+                w(f"{code:>5} {cells[0]:>13} {cells[1]:>10} {cells[2]:>11} {cells[3]:>10}")
+            w(f"Within 0.1%: deposits {bc['deposits_agree']} of {bc['of']}, "
+              f"loans {bc['loans_agree']} of {bc['of']}.")

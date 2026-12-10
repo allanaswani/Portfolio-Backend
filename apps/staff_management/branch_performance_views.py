@@ -100,6 +100,15 @@ class BranchLiveView(APIView):
                 return Response({"months": months, "month": month, "board": None,
                                  "detail": "No branch is assigned to your account."})
             board["branches"] = [b for b in board["branches"] if b["code"] == mine]
+            if board.get("summary"):
+                board["summary"] = {**board["summary"], "branches": {
+                    k: v for k, v in board["summary"]["branches"].items() if k == mine}}
+            if board.get("balances"):
+                bal = board["balances"]
+                board["balances"] = {
+                    **bal, "branches": {k: v for k, v in bal["branches"].items() if k == mine},
+                    "check": {**bal["check"], "branches": {
+                        k: v for k, v in bal["check"]["branches"].items() if k == mine}}}
         return Response({"months": months, "month": month, "board": board,
                          "scope": "bank" if whole else "branch", "my_branch": mine})
 

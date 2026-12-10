@@ -125,6 +125,129 @@ def read_bseg(name):
         "AND try_cast(kostl AS bigint) IS NOT NULL GROUP BY 1, 2", [name])}
 
 
+def read_deposits(on_or_before):
+    """The deposit book (``gold_db.raw_bsm_deposit_book``, daily) on its
+    latest day up to ``on_or_before`` → (day, {Finance code: {"balance" KES,
+    "rate"}}). An account belongs to its ``monitoring_unit`` (the extra cost
+    centres of the GL map join their branch); balance = positive book
+    balance + accrued interest; rate = balance-weighted. 31 Oct 2026 against
+    Finance's Deposit_Branch 2026: 12 of 22 branches within 0.1% (River Road
+    KES 914 apart, Rongai 2,678); the other 10 differ by Finance's clean-book
+    reallocations, which are not in the lake (Rehani +447M, Sameer -328M)."""
+    day = _rows("SELECT max(eom_date) FROM delta.gold_db.raw_bsm_deposit_book "
+                "WHERE eom_date <= ?", [on_or_before])[0][0]
+    if day is None:
+        return None, {}
+    unit_of = {cc: code for code, ccs in gl_map()["branches"].items() for cc in ccs}
+    out = {}
+    for unit, bal, weighted in _rows(
+            "SELECT CAST(CAST(monitoring_unit AS integer) AS varchar), "
+            "sum(CASE WHEN euro_book_bal > 0 THEN euro_book_bal + coalesce(accr_cr_inter_lc, 0) ELSE 0 END), "
+            "sum(CASE WHEN euro_book_bal > 0 THEN euro_book_bal * rate ELSE 0 END) / 100 "
+            "FROM delta.gold_db.raw_bsm_deposit_book WHERE eom_date = ? GROUP BY 1", [day]):
+        code = unit_of.get(_code(unit))
+        if code is None:
+            continue
+        o = out.setdefault(code, {"balance": 0.0, "_w": 0.0, "_b": 0.0})
+        o["balance"] += float(bal or 0)
+        o["_w"] += float(weighted or 0)
+    for unit, plain in _rows(
+            "SELECT CAST(CAST(monitoring_unit AS integer) AS varchar), "
+            "sum(CASE WHEN euro_book_bal > 0 THEN euro_book_bal ELSE 0 END) "
+            "FROM delta.gold_db.raw_bsm_deposit_book WHERE eom_date = ? GROUP BY 1", [day]):
+        code = unit_of.get(_code(unit))
+        if code in out:
+            out[code]["_b"] += float(plain or 0)
+    for o in out.values():
+        o["rate"] = o["_w"] / o["_b"] if o["_b"] else None
+        del o["_w"], o["_b"]
+    day = day.date() if hasattr(day, "date") else day
+    return day, out
+
+
+#: The Executive Summary's lines (Finance's 'Branch Ex. summary'), each the
+#: 'This Month-BS & PL' rows it adds up. FTP, HQ allocation and the few lines
+#: Finance types in by hand are not in the lake.
+SUMMARY = [
+    ("Loan interest income", (8, 9, 10)),
+    ("Interest on overdrafts", (11,)),
+    ("Investment income", (12,)),
+    ("Total interest income", (8, 9, 10, 11, 12)),
+    ("Interest expense", (15, 16, 17)),
+    ("Net interest income", (8, 9, 10, 11, 12, 15, 16, 17)),
+    ("Credit services fees", (24,)),
+    ("Banking services income", (27,)),
+    ("Dealers profit", (37,)),
+    ("Other income", (25, 26, 28, 29, 30, 31, 32, 33, 34, 35)),
+    ("Non-funded income", tuple(range(24, 38))),
+    ("Gross profit (before FTP)", (8, 9, 10, 11, 12, 15, 16, 17) + tuple(range(24, 38))),
+    ("Staff costs", tuple(range(44, 55))),
+    ("Occupancy expenses", (56,)),
+    ("Office expenses", tuple(range(58, 63))),
+    ("Depreciation and amortisation", tuple(range(66, 80))),
+    ("Business development", (81, 82)),
+    ("Other operating expenses", tuple(range(85, 106))),
+    ("Total direct costs", tuple(range(44, 106))),
+    ("Profit before provisions", (8, 9, 10, 11, 12, 15, 16, 17) + tuple(range(24, 38))
+     + tuple(range(44, 106))),
+    ("Loan loss provision", (109,)),
+    ("Profit after provisions", (8, 9, 10, 11, 12, 15, 16, 17) + tuple(range(24, 38))
+     + tuple(range(44, 106)) + (109,)),
+]
+SUMMARY_TOTALS = {"Total interest income", "Net interest income", "Non-funded income",
+                  "Gross profit (before FTP)", "Total direct costs", "Profit before provisions",
+                  "Profit after provisions"}
+
+
+def summary(month, revenue, costs_ytd, prov_by_month):
+    """Each branch's Executive Summary (Finance's 'Branch Ex. summary'):
+    every SUMMARY line month by month, January to ``month``, and year to date,
+    KES '000. Income is known month by month (the revenue feed has the
+    month). Costs are known only to date (``costs_ytd`` {(cc, gl): KES}, the
+    month's BSEG file, or None): their months, and every total that holds
+    them, are None. ``prov_by_month`` {"by_code": {code: {m: (int adj, loss)
+    KES}}, "months_held": {m}} or None when provisions are not proven.
+    A monthly cell is None unless every part of it is known; the year to
+    date is the sum of what is known, ``ytd_complete`` False when not all."""
+    y, last = (int(x) for x in month.split("-"))
+    mp = gl_map()
+    months = list(range(1, last + 1))
+    by_gl_rev = {}
+    for (cc, gl, mo), v in revenue.items():
+        by_gl_rev.setdefault((cc, gl), {})[mo] = v
+    out = {}
+    for code, ccs in mp["branches"].items():
+        row = {}                             # row → ({m: value or None}, ytd or None)
+        for ln in mp["lines"]:
+            gls, sign = ln["gls"], ln["sign"]
+            if gls[0][0] in "456":
+                vals = {m: -sign * sum(by_gl_rev.get((cc, gl), {}).get(m, 0.0)
+                                       for cc in ccs for gl in gls) / 1000 for m in months}
+                row[ln["row"]] = (vals, sum(vals.values()))
+            else:
+                ytd = None if costs_ytd is None else \
+                    sign * sum(costs_ytd.get((cc, gl), 0.0) for cc in ccs for gl in gls) / 1000
+                row[ln["row"]] = ({m: None for m in months}, ytd)
+        mine = prov_by_month["by_code"].get(code, {}) if prov_by_month else {}
+        held = prov_by_month["months_held"] if prov_by_month else set()
+        for r, i in ((STAGE3_ROW, 0), (LLP_ROW, 1)):
+            vals = {m: (-mine.get(m, (0.0, 0.0))[i] / 1000 if m in held else None) for m in months}
+            row[r] = (vals, sum(vals.values()) if last in held else None)
+        lines = []
+        for label, rows in SUMMARY:
+            parts = [row[r] for r in rows if r in row]
+            monthly = []
+            for m in months:
+                vals = [p[0][m] for p in parts]
+                monthly.append(None if any(v is None for v in vals) else sum(vals))
+            ytds = [p[1] for p in parts if p[1] is not None]
+            lines.append({"line": label, "total": label in SUMMARY_TOTALS, "monthly": monthly,
+                          "ytd": sum(ytds) if ytds else None,
+                          "ytd_complete": len(ytds) == len(parts)})
+        out[code] = lines
+    return {"months": [f"{y}-{m:02d}" for m in months], "branches": out}
+
+
 def _finance_codes():
     """IFRS book branch names → Finance's branch code (22 branches)."""
     from . import banca_commission as bc
@@ -162,10 +285,14 @@ def read_provisions(year, month, column):
         code = codes.get(_place(name) or "")
         if code is None:
             continue
-        o = out.setdefault(code, {"ytd_adj": 0.0, "ytd_loss": 0.0, "mtd_adj": 0.0, "mtd_loss": 0.0})
+        o = out.setdefault(code, {"ytd_adj": 0.0, "ytd_loss": 0.0, "mtd_adj": 0.0, "mtd_loss": 0.0,
+                                  "by_month": {}})
         charge, adj = float(charge or 0), float(adj or 0)
         o["ytd_adj"] += adj
         o["ytd_loss"] += charge - adj
+        mo = o["by_month"].setdefault(eom.month, [0.0, 0.0])
+        mo[0] += adj
+        mo[1] += charge - adj
         if eom == this:
             o["mtd_adj"] += adj
             o["mtd_loss"] += charge - adj
@@ -173,6 +300,87 @@ def read_provisions(year, month, column):
         for o in out.values():
             o["mtd_adj"] = o["mtd_loss"] = None
     return out, held
+
+
+#: CBK grades of a non-performing loan (the scorecard's AT_RISK_GRADES).
+NPL_GRADES = ("SUBSTD", "DOUBTFUL", "LOSS")
+
+
+def read_loans(year, month, column):
+    """Credit's IFRS book month end up to ``month`` → (eom or None,
+    {code: {"balance", "npl"}} KES): gross carrying amount, and the part
+    graded Substandard, Doubtful or Loss."""
+    from django.db import connection
+
+    from .bb_live_feeds import _place
+
+    assert column in ("branch", "branch2")
+    codes = _finance_codes()
+    with connection.cursor() as cur:
+        cur.execute("SELECT MAX(eom_date) FROM loans_mom_ifrs_movement WHERE eom_date <= %s",
+                    [datetime.date(year, month, 1)])
+        eom = cur.fetchone()[0]
+        if eom is None:
+            return None, {}
+        if isinstance(eom, str):                 # SQLite returns MAX() of a date as text
+            eom = datetime.date.fromisoformat(eom)
+        cur.execute(
+            f"SELECT {column}, SUM(COALESCE(current_gross, 0)), "
+            f"SUM(CASE WHEN UPPER(TRIM(COALESCE(current_grade, ''))) IN "
+            f"({', '.join(['%s'] * len(NPL_GRADES))}) "
+            f"THEN COALESCE(current_gross, 0) ELSE 0 END) "
+            f"FROM loans_mom_ifrs_movement WHERE eom_date = %s GROUP BY 1", [*NPL_GRADES, eom])
+        rows = cur.fetchall()
+    out = {}
+    for name, gross, npl in rows:
+        code = codes.get(_place(name) or "")
+        if code is None:
+            continue
+        o = out.setdefault(code, {"balance": 0.0, "npl": 0.0})
+        o["balance"] += float(gross or 0)
+        o["npl"] += float(npl or 0)
+    return eom, out
+
+
+def finance_published():
+    """Finance's month-end balances on the platform for its latest closed
+    month → (month, {code: {"deposits", "loans"}} KES) or (None, {})."""
+    from . import branch_pl as ba
+    from . import workbook_cards as wc
+    from .models import BoWorkbookFile
+
+    kinds = sorted(k for k in BoWorkbookFile.objects.filter(
+        kind__startswith=f"{ba.STORE}:").values_list("kind", flat=True)
+        if re.fullmatch(rf"{ba.STORE}:\d{{4}}-\d{{2}}", k))
+    for kind in reversed(kinds):
+        published = (wc.saved(kind) or {}).get("published")
+        if published:
+            return kind.split(":", 1)[1], published
+    return None, {}
+
+
+def balance_check(column):
+    """Each branch's deposits and loans by our rules at Finance's latest
+    closed month end, beside Finance's published figure →
+    {"month", "branches": {code: {"deposits": (ours, Finance), "loans": ...}},
+     "deposits_agree", "loans_agree", "of"}. Agree = within 0.1%."""
+    month, fin = finance_published()
+    if not month:
+        return {"month": None, "branches": {}, "deposits_agree": 0, "loans_agree": 0, "of": 0}
+    y, m = (int(x) for x in month.split("-"))
+    _, deps = read_deposits(datetime.date(y, m, calendar.monthrange(y, m)[1]))
+    _, loans = read_loans(y, m, column)
+    out, agree = {}, {"deposits": 0, "loans": 0}
+    for code in gl_map()["branches"]:
+        f = fin.get(code, {})
+        row = {"deposits": ((deps.get(code) or {}).get("balance"), f.get("deposits")),
+               "loans": ((loans.get(code) or {}).get("balance"), abs(f["loans"]) if f.get("loans") else None)}
+        for k, (ours, theirs) in row.items():
+            if ours is not None and theirs:
+                agree[k] += abs(ours - theirs) <= 0.001 * abs(theirs)
+        out[code] = row
+    return {"month": month, "branches": out, "deposits_agree": agree["deposits"],
+            "loans_agree": agree["loans"], "of": len(out)}
 
 
 def provision_lines(found):
@@ -329,17 +537,15 @@ def compute(month):
     files = bseg_files(y)
     this = pick_file(files, end)
     costs = read_bseg(this) if this else None
-    prev = None
-    if this is None or bseg_date(this).month != m:
-        before = None                       # no file in the month: its own movement unknown
-    elif m == 1:
-        before = {}
-    else:
-        prev = pick_file(files, datetime.date(y, m, 1) - datetime.timedelta(days=1))
-        before = read_bseg(prev) if prev else None
+    # A month's own costs are not known. BSEG carries no posting date or
+    # period (those are on the BKPF header, not in the lake) and costs are
+    # posted in batches after month end, so one file less the previous one is
+    # not the month: Komarock Oct 2026 gave -3,262 against Finance's -2,250,
+    # June ~0 and July -11,127. The file's year to date is Finance's.
+    before = None
     names = {code: name.title() for code, name in bc.BRANCHES.items()}
     check = provision_check()
-    provisions, held = None, None
+    provisions, held, found = None, None, {}
     if check["proven"]:
         found, held = read_provisions(y, m, check["column"])
         provisions = {"lines": provision_lines(found),
@@ -353,11 +559,44 @@ def compute(month):
                        f"{check['month']} figure for {check['agree']} of {check['of']} branches - "
                        f"not shown until it agrees" if check["month"] else
                        "no closed Finance month on the platform to check the IFRS book against")})
+    prov_by_month = None
+    if check["proven"]:
+        prov_by_month = {
+            "by_code": {code: {mo: tuple(v) for mo, v in o["by_month"].items()} for code, o in found.items()},
+            "months_held": set(range(1, held.month + 1)) if held and held.year == y else set()}
+    board["summary"] = summary(month, revenue, costs, prov_by_month)
+    deposit_day, deposits = read_deposits(end)
+    column = check.get("column") or "branch"
+    loan_eom, loans = read_loans(y, m, column)
+    bal_check = balance_check(column)
+    board["balances"] = {
+        "deposits_as_at": deposit_day.isoformat() if deposit_day else None,
+        "loans_as_at": loan_eom.isoformat() if loan_eom else None,
+        "branches": {code: {
+            "name": names.get(code, code),
+            "deposits": (deposits.get(code) or {}).get("balance"),
+            "deposit_rate": (deposits.get(code) or {}).get("rate"),
+            "loans": (loans.get(code) or {}).get("balance"),
+            "npl": (loans.get(code) or {}).get("npl"),
+        } for code in gl_map()["branches"]},
+        "check": bal_check,
+        "rules": [
+            "Deposits: the lake's deposit book (raw_bsm_deposit_book, daily) on its latest day - "
+            "accounts by monitoring unit, positive balance plus accrued interest; rate weighted "
+            "by balance.",
+            f"Loans: Credit's IFRS book (gross carrying amount) at its latest month end, read by "
+            f"its '{column}' column; non-performing = graded Substandard, Doubtful or Loss.",
+            "Loan interest rates: not shown - the lake's loan book stopped in April 2026 "
+            "(only raw_bsm_loan_book_temp, April, remains).",
+        ],
+    }
     board["as_at"] = {
         "income": latest.isoformat() if latest else None,
         "costs": bseg_date(this).isoformat() if this else None,
-        "costs_file": this, "costs_previous_file": prev,
+        "costs_file": this,
         "provisions": held.isoformat() if held else None,
+        "deposits": deposit_day.isoformat() if deposit_day else None,
+        "loans": loan_eom.isoformat() if loan_eom else None,
         "read_at": datetime.datetime.now().isoformat(timespec="seconds"),
     }
     return board
