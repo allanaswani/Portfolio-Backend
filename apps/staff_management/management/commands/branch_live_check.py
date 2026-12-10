@@ -36,6 +36,6 @@ class Command(BaseCommand):
                   f"{f[bl.LLP_ROW]:>11,.0f} {o[bl.LLP_ROW][0]:>11,.0f}{'' if same else '  <-'}")
             w(f"{agree} of {len(fin)} branches agree by {column}.")
         check = bl.provision_check()
-        w(self.style.SUCCESS if check["proven"] else self.style.WARNING)
-        w(f"\nUsed in the live P&L: {'yes, by ' + check['column'] if check['proven'] else 'no'} "
-          f"({check['agree']} of {check['of']}; needs {bl.PROVEN_AT}).")
+        style = self.style.SUCCESS if check["proven"] else self.style.WARNING
+        w(style(f"\nUsed in the live P&L: {'yes, by ' + check['column'] if check['proven'] else 'no'} "
+                f"({check['agree']} of {check['of']}; needs {bl.PROVEN_AT})."))
