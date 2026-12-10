@@ -358,7 +358,8 @@ def _balances_sheet(wb, s, live, codes):
                  [f"KES millions. Deposits at {bal.get('deposits_as_at') or '-'}; loans at the IFRS "
                   f"book's month end {bal.get('loans_as_at') or '-'}."
                   + (f" Finance columns: its {cmonth} close." if cmonth else "")])
-    heads = ["Branch", "Deposits", "Deposit rate", "Loans", "Non-performing", "NPL ratio"]
+    heads = ["Branch", "Deposits", "Deposit rate", "Loans", "Non-performing", "NPL ratio",
+             "Loans at 31 Dec", "YTD loan growth", "Cost of risk"]
     if cmonth:
         heads += [f"Finance deposits {cmonth}", "Ours on that day", f"Finance loans {cmonth}", "Ours at that month end"]
     _header(ws, s, row, heads, height=36)
@@ -373,16 +374,20 @@ def _balances_sheet(wb, s, live, codes):
         _cell(ws, s, r, 4, None if x.get("loans") is None else x["loans"] / m, AMOUNT_1)
         _cell(ws, s, r, 5, None if x.get("npl") is None else x["npl"] / m, AMOUNT_1)
         _cell(ws, s, r, 6, (x.get("npl") or 0) / x["loans"] if x.get("loans") else None, PCT)
+        base = x.get("loans_year_start")
+        _cell(ws, s, r, 7, None if base is None else base / m, AMOUNT_1)
+        _cell(ws, s, r, 8, x.get("loan_growth"), PCT)
+        _cell(ws, s, r, 9, x.get("cost_of_risk"), PCT)
         if cmonth:
             c = (check.get("branches") or {}).get(code) or {}
             dep, loan = c.get("deposits") or (None, None), c.get("loans") or (None, None)
-            for j, v in enumerate((dep[1], dep[0], loan[1], loan[0]), start=7):
+            for j, v in enumerate((dep[1], dep[0], loan[1], loan[0]), start=10):
                 _cell(ws, s, r, j, None if v is None else abs(v) / m, AMOUNT_1)
-            for ours_j, fin, ours in ((8, dep[1], dep[0]), (10, loan[1], loan[0])):
+            for ours_j, fin, ours in ((11, dep[1], dep[0]), (13, loan[1], loan[0])):
                 if ours is not None and fin:
                     ok = abs(ours - abs(fin)) <= 0.001 * abs(fin)
                     ws.cell(row=r, column=ours_j).fill = _fill("D9F2E6" if ok else "FFF1C2")
-    _widths(ws, [22, 13, 12, 13, 14, 11, 16, 15, 16, 16])
+    _widths(ws, [22, 13, 12, 13, 14, 11, 14, 12, 11, 16, 15, 16, 16])
     ws.freeze_panes = ws.cell(row=row + 1, column=2)
 
 

@@ -262,6 +262,26 @@ def _finance_codes():
     return out
 
 
+#: IFRS book branches Finance reports inside another (its GL Mapping's
+#: merges, 300+310 and 19+210): Nyali's -62.58 October charge is exactly the
+#: gap between Credit's Mombasa row and Finance's Provisions tab.
+IFRS_MERGED = {"nyali": "300", "kenyatta": "19"}
+#: Off-balance-sheet rows of Credit's book ("Existing Auction Shortfalls",
+#: KES 1.9bn in November 2026). Credit's NPL Trend and Finance's published
+#: loan book both leave them out: without them the book gives Finance's
+#: published 31 Dec 2025 loans exactly for 21 of 22 branches.
+OFF_BOOK_GRADE = "AUCTION SHORTFALLS"
+
+
+def _ifrs_code(name, codes):
+    from .bb_live_feeds import _place, branch_key
+
+    key = branch_key(name)
+    if key in IFRS_MERGED:
+        return IFRS_MERGED[key]
+    return codes.get(_place(name) or "")
+
+
 def read_provisions(year, month, column):
     """Credit's IFRS movement book (Postgres ``loans_mom_ifrs_movement``, a
     month per ``eom_date``) by Finance branch code →
@@ -270,8 +290,6 @@ def read_provisions(year, month, column):
     adjustment (Finance's Provisions tab: YTD Loan Loss = YTD P&L Charge -
     YTD Int. Adj). ``mtd_*`` is None when the month itself is not loaded."""
     from django.db import connection
-
-    from .bb_live_feeds import _place
 
     assert column in ("branch", "branch2")
     codes = _finance_codes()
@@ -285,7 +303,7 @@ def read_provisions(year, month, column):
     held = max((r[1] for r in rows), default=None)
     out = {}
     for name, eom, charge, adj in rows:
-        code = codes.get(_place(name) or "")
+        code = _ifrs_code(name, codes)
         if code is None:
             continue
         o = out.setdefault(code, {"ytd_adj": 0.0, "ytd_loss": 0.0, "mtd_adj": 0.0, "mtd_loss": 0.0,
@@ -311,14 +329,15 @@ NPL_GRADES = ("SUBSTD", "DOUBTFUL", "LOSS")
 
 def read_loans(year, month, column):
     """Credit's IFRS book month end up to ``month`` → (eom or None,
-    {code: {"balance", "npl"}} KES): gross carrying amount, and the part
-    graded Substandard, Doubtful or Loss."""
+    {code: {"balance", "npl", "base"}} KES): gross carrying amount, the part
+    graded Substandard, Doubtful or Loss, and the book at the end of the
+    year before (January's opening gross) - Auction Shortfalls left out of
+    all three, as Credit's NPL Trend and Finance's published loans do."""
     from django.db import connection
-
-    from .bb_live_feeds import _place
 
     assert column in ("branch", "branch2")
     codes = _finance_codes()
+    on_book = "UPPER(TRIM(COALESCE({}, ''))) <> %s"
     with connection.cursor() as cur:
         cur.execute("SELECT MAX(eom_date) FROM loans_mom_ifrs_movement WHERE eom_date <= %s",
                     [datetime.date(year, month, 1)])
@@ -332,17 +351,51 @@ def read_loans(year, month, column):
             f"SUM(CASE WHEN UPPER(TRIM(COALESCE(current_grade, ''))) IN "
             f"({', '.join(['%s'] * len(NPL_GRADES))}) "
             f"THEN COALESCE(current_gross, 0) ELSE 0 END) "
-            f"FROM loans_mom_ifrs_movement WHERE eom_date = %s GROUP BY 1", [*NPL_GRADES, eom])
+            f"FROM loans_mom_ifrs_movement WHERE eom_date = %s "
+            f"AND {on_book.format('current_grade')} GROUP BY 1",
+            [*NPL_GRADES, eom, OFF_BOOK_GRADE])
         rows = cur.fetchall()
+        # The year's opening book: January's previous-month gross.
+        cur.execute(
+            f"SELECT {column}, SUM(COALESCE(prev_gross, 0)) FROM loans_mom_ifrs_movement "
+            f"WHERE eom_date = %s AND {on_book.format('prev_grade')} GROUP BY 1",
+            [datetime.date(eom.year, 1, 1), OFF_BOOK_GRADE])
+        base_rows = cur.fetchall()
     out = {}
     for name, gross, npl in rows:
-        code = codes.get(_place(name) or "")
+        code = _ifrs_code(name, codes)
         if code is None:
             continue
-        o = out.setdefault(code, {"balance": 0.0, "npl": 0.0})
+        o = out.setdefault(code, {"balance": 0.0, "npl": 0.0, "base": None})
         o["balance"] += float(gross or 0)
         o["npl"] += float(npl or 0)
+    for name, gross in base_rows:
+        code = _ifrs_code(name, codes)
+        if code in out:
+            out[code]["base"] = (out[code]["base"] or 0.0) + float(gross or 0)
     return eom, out
+
+
+def loan_ratios(loan, ytd_loss, months):
+    """Finance's P&L Summary ratios off one branch's IFRS book →
+    {"loan_growth", "npl_ratio", "cost_of_risk"} (None where not known).
+
+    * YTD Loan Growth (P&L Summary X): (month-end book - book at 31 Dec) / book at 31 Dec.
+    * NPL ratio: Substandard + Doubtful + Loss over the book - Credit's NPL
+      Trend to the figure (25 of 25 rows, November 2026). Finance's P&L
+      Summary divides its balance-sheet NPL line instead, which the lake
+      does not hold.
+    * Cost of Risk (Loan_Branch U): YTD loan loss / month-end book /
+      months x 12. Finance's October cell divides by the August column; the
+      month's own book is used here, as its Ratios sheet says ("Provisions /
+      EOM loan book")."""
+    loan = loan or {}
+    bal, base = loan.get("balance"), loan.get("base")
+    return {
+        "loan_growth": (bal - base) / base if bal is not None and base else None,
+        "npl_ratio": (loan.get("npl") or 0) / bal if bal else None,
+        "cost_of_risk": ytd_loss / bal / months * 12 if ytd_loss is not None and bal and months else None,
+    }
 
 
 def finance_published():
@@ -569,28 +622,55 @@ def compute(month):
             "months_held": set(range(1, held.month + 1)) if held and held.year == y else set()}
     board["summary"] = summary(month, revenue, costs, prov_by_month)
     deposit_day, deposits = read_deposits(end)
-    column = check.get("column") or "branch"
+    # Finance's published loans are Credit's Global book, by its 'branch'
+    # column (31 Dec 2025: 21 of 22 branches to the shilling).
+    column = "branch"
     loan_eom, loans = read_loans(y, m, column)
     bal_check = balance_check(column)
-    board["balances"] = {
-        "deposits_as_at": deposit_day.isoformat() if deposit_day else None,
-        "loans_as_at": loan_eom.isoformat() if loan_eom else None,
-        "branches": {code: {
+    # Cost of risk needs the year's loan loss to the same month end as the book.
+    same_month = bool(found) and held is not None and loan_eom == held and held.year == y
+    rows = {}
+    for code in gl_map()["branches"]:
+        loan = loans.get(code) or {}
+        ytd_loss = (found.get(code) or {}).get("ytd_loss", 0.0) if same_month else None
+        rows[code] = {
             "name": names.get(code, code),
             "deposits": (deposits.get(code) or {}).get("balance"),
             "deposit_rate": (deposits.get(code) or {}).get("rate"),
-            "loans": (loans.get(code) or {}).get("balance"),
-            "npl": (loans.get(code) or {}).get("npl"),
-        } for code in gl_map()["branches"]},
+            "loans": loan.get("balance"),
+            "npl": loan.get("npl"),
+            "loans_year_start": loan.get("base"),
+            "loan_loss_ytd": ytd_loss,
+            **loan_ratios(loan, ytd_loss, held.month if same_month else None),
+        }
+    known = [r for r in rows.values() if r["loans"] is not None]
+    bank = {"balance": sum(r["loans"] for r in known) if known else None,
+            "npl": sum(r["npl"] or 0 for r in known),
+            "base": (sum(r["loans_year_start"] for r in known)
+                     if known and all(r["loans_year_start"] for r in known) else None)}
+    bank_loss = sum(r["loan_loss_ytd"] or 0 for r in known) if same_month else None
+    board["balances"] = {
+        "deposits_as_at": deposit_day.isoformat() if deposit_day else None,
+        "loans_as_at": loan_eom.isoformat() if loan_eom else None,
+        "branches": rows,
+        "total": loan_ratios(bank, bank_loss, held.month if same_month else None),
         "check": bal_check,
         "rules": [
             "Deposits: the lake's deposit book (raw_bsm_deposit_book, daily) on its latest day - "
             "accounts by monitoring unit, positive balance plus accrued interest; rate weighted "
             "by balance.",
-            f"Loans: Credit's IFRS book (gross carrying amount) at its latest month end, read by "
-            f"its '{column}' column; non-performing = graded Substandard, Doubtful or Loss.",
-            "Loan interest rates: not shown - the lake's loan book stopped in April 2026 "
-            "(only raw_bsm_loan_book_temp, April, remains).",
+            "Loans: Credit's IFRS movement book (Global, by its 'Branch' column) at its latest "
+            "month end - gross carrying amount, Auction Shortfalls (off balance sheet) left out, "
+            "Nyali in Mombasa. This is Finance's published loan book: 31 Dec 2025 equals it for "
+            "21 of 22 branches.",
+            "Non-performing = graded Substandard, Doubtful or Loss; NPL ratio over the book - "
+            "Credit's FS_Branch NPL Trend to the figure.",
+            "YTD loan growth: against the book at 31 December (January's opening gross). Cost of "
+            "risk: the year's loan loss over the month-end book, annualised (Finance's Loan_Branch "
+            "formula).",
+            "Loan interest rates, the Stage 3 adjusted rate and deposit growth: not shown - "
+            "Credit's book carries no rates, the lake's loan book stopped in April 2026, and the "
+            "lake's deposit book starts on 10 Sep 2026 (no 31 Dec base).",
         ],
     }
     board["as_at"] = {
@@ -639,6 +719,8 @@ def deck_board(live):
         x = bal.get(b["code"]) or {}
         row["deposit_rate"] = x.get("deposit_rate")
         row["npl_ratio"] = (x.get("npl") or 0) / x["loans"] if x.get("loans") else None
+        row["loan_growth"] = x.get("loan_growth")
+        row["cost_of_risk"] = x.get("cost_of_risk")
         branches.append(row)
     branches.sort(key=lambda r: -(r["profit_after_provisions"] or 0))
     for i, row in enumerate(branches, start=1):
@@ -649,6 +731,9 @@ def deck_board(live):
                                  for x in bal.values()) / dep) if dep else None
     loans = sum(x.get("loans") or 0 for x in bal.values())
     total["npl_ratio"] = sum(x.get("npl") or 0 for x in bal.values()) / loans if loans else None
+    bank = (live.get("balances") or {}).get("total") or {}
+    total["loan_growth"] = bank.get("loan_growth")
+    total["cost_of_risk"] = bank.get("cost_of_risk")
     return {"branches": branches, "total": total}
 
 

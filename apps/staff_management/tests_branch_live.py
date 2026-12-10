@@ -155,7 +155,47 @@ class ReadProvisionsTests(TestCase):
                                                 branch2=branch, current_gross=gross, current_grade=grade)
         eom, loans = bl.read_loans(2026, 12, "branch")           # latest month held: October
         self.assertEqual(eom, datetime.date(2026, 10, 1))
-        self.assertEqual(loans, {"16": {"balance": 1500.0, "npl": 300.0}})
+        self.assertEqual(loans, {"16": {"balance": 1500.0, "npl": 300.0, "base": None}})
+
+    def test_finance_book_rules_shortfalls_nyali_and_year_start(self):
+        """Auction Shortfalls are off the book; Nyali is reported in Mombasa;
+        the year's base is January's opening gross."""
+        from apps.portfolio.models import LoansMomIFRSMovement
+
+        jan, nov = datetime.date(2026, 1, 1), datetime.date(2026, 11, 1)
+        for eom, branch, prev, prev_grade, gross, grade, charge in [
+                (jan, "MOMBASA", 800.0, "NORMAL", 810.0, "NORMAL", 0.0),
+                (jan, "MOMBASA", 50.0, "AUCTION SHORTFALLS", 50.0, "AUCTION SHORTFALLS", 0.0),
+                (jan, "NYALI", 10.0, "NORMAL", 10.0, "NORMAL", 0.0),
+                (nov, "MOMBASA", 900.0, "NORMAL", 900.0, "NORMAL", 120.0),
+                (nov, "MOMBASA", 100.0, "DOUBTFUL", 100.0, "DOUBTFUL", 0.0),
+                (nov, "MOMBASA", 40.0, "AUCTION SHORTFALLS", 40.0, "Auction Shortfalls", 0.0),
+                (nov, "NYALI", 14.0, "NORMAL", 14.0, "NORMAL", -62.58)]:
+            LoansMomIFRSMovement.objects.create(
+                eom_date=eom, lns_account="1", branch=branch, branch2=branch, prev_gross=prev,
+                prev_grade=prev_grade, current_gross=gross, current_grade=grade, pl_charge=charge,
+                int_adj=0.0)
+        eom, loans = bl.read_loans(2026, 11, "branch")
+        self.assertEqual(eom, nov)
+        self.assertEqual(loans, {"300": {"balance": 1014.0, "npl": 100.0, "base": 810.0}})
+        found, _held = bl.read_provisions(2026, 11, "branch")
+        self.assertAlmostEqual(found["300"]["ytd_loss"], 57.42)   # 120 + Nyali's -62.58
+
+
+class LoanRatioTests(SimpleTestCase):
+    def test_finance_formulas(self):
+        # Finance's Kitengela, October 2026: YTD loan loss 12,099,965.24 over
+        # the book, annualised; growth against 31 Dec 2025 (692,640,731.35).
+        r = bl.loan_ratios({"balance": 848_114_462.02, "npl": 70_000_000.0, "base": 692_640_731.35},
+                           12_099_965.2431, 10)
+        self.assertAlmostEqual(r["loan_growth"], (848_114_462.02 - 692_640_731.35) / 692_640_731.35)
+        self.assertAlmostEqual(r["cost_of_risk"], 12_099_965.2431 / 848_114_462.02 / 10 * 12)
+        self.assertAlmostEqual(r["npl_ratio"], 70_000_000.0 / 848_114_462.02)
+        # Finance's own cell divides by August (806,034,615.77): 0.018014.
+        self.assertAlmostEqual(bl.loan_ratios({"balance": 806_034_615.77}, 12_099_965.2431, 10)
+                               ["cost_of_risk"], 0.018014, places=6)
+        self.assertEqual(bl.loan_ratios({}, None, None),
+                         {"loan_growth": None, "npl_ratio": None, "cost_of_risk": None})
 
 
 class BalanceCheckTests(TestCase):
