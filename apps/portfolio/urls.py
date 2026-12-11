@@ -8,6 +8,8 @@ urlpatterns = [
     path("customers/search/", views.DynamicFilterCustomerListPaginatedDetailView.as_view()),
     # Top-N customers by deposit balance (default 10) — must precede <str:rm_code>.
     path("customers/top/", views.RmTopCustomersView.as_view()),
+    # Top deposit inflows / outflows on the RM's own book (?period=day|month|year).
+    path("customers/top_movers/", views.RmTopMoversView.as_view()),
     path("customers/<str:rm_code>", views.RmCustomerListView.as_view()),
     path("customers/<int:pk>/", views.CustomerDetailView.as_view()),
     path("customers/<int:pk>/data", views.CustomerDataView.as_view()),

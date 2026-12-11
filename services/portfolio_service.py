@@ -548,6 +548,120 @@ def rm_balances(sales_code):
     }
 
 
+#: Periods the RM's top movers can be asked for → (label, base column or None).
+#: None: the day before (yester_2_bal against yester_1_bal).
+MOVER_PERIODS = ("day", "month", "year")
+
+
+def rm_top_movers(sales_code, period="month", limit=10):
+    """The customers on this RM's deposit book whose balance rose most
+    (inflows) and fell most (outflows) over a period.
+
+    → ``{"period", "as_at", "base", "inflows", "outflows", "problem"}``;
+    each row ``{cust_cif, name, segment, accounts, base_balance, balance,
+    movement}``.
+
+    The same book as the Total Deposits tile (:func:`rm_balances`):
+    daily_balance_movement on ``TRIM(rm_code)``, INTERNAL ACCOUNTS and VIRTUAL
+    left out, positive balances only. Movement is the change in balance per
+    customer - an account opened in the period counts from 0, one closed in it
+    goes to 0. It is the net of everything in and out, not the gross
+    transactions.
+
+    * ``day``   - yesterday against the day before;
+    * ``month`` - yesterday against the last closed month end;
+    * ``year``  - yesterday against last December's close.
+
+    When yesterday's column has not loaded for the book, the day before is the
+    position (said in ``as_at``); a period whose base column is missing says
+    so in ``problem`` rather than measuring against nothing."""
+    if period not in MOVER_PERIODS:
+        period = "month"
+    limit = max(1, min(int(limit or 10), 50))
+    table = "daily_balance_movement"
+    columns = _table_columns(table)
+    empty = {"period": period, "as_at": None, "base": None,
+             "inflows": [], "outflows": [], "problem": None}
+    seg = ("AND COALESCE(customer_segment, '') <> ALL(%s)"
+           if "customer_segment" in columns else "")
+    seg_params = [list(_BAL_EXCLUDE)] if seg else []
+
+    # Where the book is now: yesterday, else the day before.
+    with connection.cursor() as cur:
+        cur.execute(f"""
+            SELECT SUM(yester_1_bal) FILTER (WHERE yester_1_bal > 0),
+                   SUM(yester_2_bal) FILTER (WHERE yester_2_bal > 0)
+            FROM {table} WHERE TRIM(rm_code) = TRIM(%s) {seg}""",
+            [sales_code] + seg_params)
+        y1, y2 = cur.fetchone()
+    if y1 and float(y1) > 0:
+        now_col, now_label = "yester_1_bal", "yesterday"
+    elif y2 and float(y2) > 0:
+        now_col, now_label = "yester_2_bal", "2 days ago (yesterday's balances have not loaded)"
+    else:
+        return {**empty, "problem": "no deposit balances under this sales code"}
+
+    if period == "day":
+        if now_col != "yester_1_bal":
+            return {**empty, "as_at": now_label,
+                    "problem": "yesterday's balances have not loaded, so there is "
+                               "no day's movement to show yet"}
+        base_col, base_label = "yester_2_bal", "the day before"
+    elif period == "month":
+        months = [(c, lbl) for c, lbl in _closed_months() if c in columns]
+        if not months:
+            return {**empty, "as_at": now_label,
+                    "problem": f"{table} has no closed month-end column"}
+        base_col, base_label = months[0][0], months[0][1]
+    else:
+        year = datetime.now().year
+        base_col = f"dec_{str(year - 1)[-2:]}_bal"
+        base_label = f"31 December {year - 1}"
+        if base_col not in columns:
+            return {**empty, "as_at": now_label,
+                    "problem": f"{table} has no {base_col} column to measure "
+                               f"the year from"}
+
+    name = "MAX(full_name)" if "full_name" in columns else "NULL"
+    segment = "MAX(customer_segment)" if "customer_segment" in columns else "NULL"
+    sql = f"""
+        WITH per_customer AS (
+            SELECT TRIM(cust_cif::text) AS cust_cif,
+                   {name} AS name,
+                   {segment} AS segment,
+                   COUNT(*) AS accounts,
+                   COALESCE(SUM({base_col}) FILTER (WHERE {base_col} > 0), 0) AS base_balance,
+                   COALESCE(SUM({now_col}) FILTER (WHERE {now_col} > 0), 0) AS balance
+            FROM {table}
+            WHERE TRIM(rm_code) = TRIM(%s) {seg}
+            GROUP BY TRIM(cust_cif::text)
+        ), moved AS (
+            SELECT *, balance - base_balance AS movement FROM per_customer
+        )
+        (SELECT 'in' AS side, * FROM moved WHERE movement > 0
+         ORDER BY movement DESC LIMIT %s)
+        UNION ALL
+        (SELECT 'out' AS side, * FROM moved WHERE movement < 0
+         ORDER BY movement ASC LIMIT %s)
+    """
+    with connection.cursor() as cur:
+        cur.execute(sql, [sales_code] + seg_params + [limit, limit])
+        cols = [c[0] for c in cur.description]
+        rows = [dict(zip(cols, r)) for r in cur.fetchall()]
+
+    def shape(r):
+        return {"cust_cif": r["cust_cif"], "name": r["name"], "segment": r["segment"],
+                "accounts": int(r["accounts"] or 0),
+                "base_balance": float(r["base_balance"] or 0),
+                "balance": float(r["balance"] or 0),
+                "movement": float(r["movement"] or 0)}
+
+    return {"period": period, "as_at": now_label, "base": base_label,
+            "inflows": [shape(r) for r in rows if r["side"] == "in"],
+            "outflows": [shape(r) for r in rows if r["side"] == "out"],
+            "problem": None}
+
+
 def allocated_loan_book(sales_code, column):
     """The loan balance, in one of loan_daily_balance_movement's balance
     columns (dec_25_bal, sep_26_bal, yester_1_bal ...), of the customers

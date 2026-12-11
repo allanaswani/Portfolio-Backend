@@ -81,6 +81,23 @@ class RmTopCustomersView(APIView):
         return Response(HfCustomerSerializer(customers[:limit], many=True).data)
 
 
+class RmTopMoversView(APIView):
+    """customers/top_movers/?period=day|month|year&limit=10 — the customers on
+    the signed-in RM's deposit book whose balance rose most and fell most.
+    Scoped to the caller's own sales code; see svc.rm_top_movers."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        profile = _get_profile(request.user)
+        try:
+            limit = int(request.query_params.get("limit", 10))
+        except (TypeError, ValueError):
+            limit = 10
+        return Response(svc.rm_top_movers(
+            profile.sales_code, request.query_params.get("period", "month"), limit))
+
+
 @extend_schema(tags=["Portfolio — Customers"])
 class DynamicFilterCustomerListPaginatedDetailView(generics.ListAPIView):
     permission_classes = [IsAuthenticated]

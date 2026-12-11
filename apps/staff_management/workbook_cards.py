@@ -5469,6 +5469,12 @@ def _live_card(sales_code, engine_card, as_at):
                 user, then = tat_report[wl["row"]]
                 ln["as_at"] = (f"the accounts TAT report, your iApply steps "
                                f"({user}), {then:%B %Y}, to {as_at:%d %b %Y}")
+            elif str((found.get(wl["row"]) or {}).get("as_at") or "").startswith(
+                    "loaded by Administration"):
+                # A figure typed into Figures to load (account plans, covenant
+                # tracking), not a warehouse read: Tooling showed "live ...
+                # warehouse figure" for a count Administration had entered.
+                ln["as_at"] = found[wl["row"]]["as_at"]
             else:
                 ln["as_at"] = f"live, as at {as_at:%d %b %Y}"
                 if spec.book == SALES:
