@@ -35,7 +35,11 @@ import re
 #:   dd-mm-yyyy or dd-mm-yy - hence the two ``date_parse`` attempts under a
 #:   COALESCE;
 #: * the final ``WHERE d.dt = m.max_dt`` takes only the newest extract, because
-#:   each one is a full snapshot.
+#:   each one is a full snapshot;
+#: * ``HKONT is not null`` (in both queries) passes over an extract that landed
+#:   empty. BSEG_10-12-26 arrived on 11 Dec 2026 as 55,692 rows with nothing
+#:   but the file name; it could not load, yet as the newest date it made every
+#:   probe pull it again and leave the deck on 26 Nov saying it was behind.
 TRINO_QUERY = """
 with data as (
 select
@@ -70,6 +74,7 @@ select
              '(\\d{2}-\\d{2}-\\d{2})'), '%d-%m-%y') AS DATE)
     ) AS dt
 from delta.gold_db.sap_cost_data as dp
+where dp.HKONT is not null
 ),
 max_date AS (SELECT MAX(dt) AS max_dt FROM data)
 SELECT d.* FROM data d CROSS JOIN max_date m WHERE d.dt = m.max_dt
@@ -95,6 +100,7 @@ SELECT MAX(
     )
 ) AS max_dt
 FROM delta.gold_db.sap_cost_data AS dp
+WHERE dp.HKONT IS NOT NULL
 """
 
 #: What the query returns, and what a filled template has to carry. The upload
