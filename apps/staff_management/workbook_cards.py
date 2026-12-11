@@ -4559,6 +4559,25 @@ def _live_card(sales_code, engine_card, as_at):
     no_tat = {}     # row -> why TAT (Loan) has no figure this month
     for wl in base["lines"]:
         if wl["typed"]:
+            # A retail back office team figure the desk types (commercial
+            # disbursements) that a warehouse reader gives: read for every
+            # month after the desk's run, so the line moves past September.
+            if spec.book == RETAIL_BO and month > (rbo_run_month(book) or 12):
+                from . import rbo_live_feeds as rlf
+
+                if rlf.team_line(wl["measure"] or wl["initiative"]):
+                    try:
+                        got, label, why = rlf.team_value(
+                            wl["measure"] or wl["initiative"], as_at.year, month)
+                    except Exception:  # noqa: BLE001 - the desk's figure stands
+                        import logging
+
+                        logging.getLogger(__name__).exception(
+                            "retail back office team line %s", wl["measure"])
+                        got = None
+                    if got is not None:
+                        overrides[(wl["row"] - 1, actual_col)] = got
+                        measured[wl["row"]] = label
             continue
         if carried.get(wl["row"]) == month:
             # The desk has this person's figure for this very month - the
@@ -5423,7 +5442,7 @@ def _live_card(sales_code, engine_card, as_at):
                         wl["feed"], blocks.get(wl["row"])
                         or table_of.get(wl["row"]) or 0)
 
-            elif wl["typed"]:
+            elif wl["typed"] and wl["row"] not in measured:
                 # Part of the card itself: nothing read it from anywhere.
                 ln["as_at"] = "typed on the desk's card"
                 if wl["row"] in typed_at:

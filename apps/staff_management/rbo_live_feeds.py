@@ -532,6 +532,65 @@ def commercial_contactability(as_at):
             "")
 
 
+# ── Team lines the desk types on the card ─────────────────────────────────
+# The commercial cards carry group figures typed by the desk with no template
+# sheet behind them. The ones a warehouse reader gives, keyed by the card's
+# own measure text (folded). Asked 11 Dec 2026: "this is on drawdowns for the
+# segment commercial".
+TEAM_LINES = {
+    "commercial loans '000 disbusements": "commercial_drawdowns",
+}
+
+
+def _fold_measure(text):
+    return " ".join(str(text or "").lower().split())
+
+
+def team_line(measure):
+    """The reader for a typed team line, or None."""
+    return TEAM_LINES.get(_fold_measure(measure))
+
+
+def commercial_drawdowns(year, month, timeout_ms=120_000):
+    """(value, label, why) - net drawdowns of the commercial segment, 1
+    January to ``month``'s end. ``drawdown_daily`` on the branch cards'
+    proven disbursement rules (bb_live_feeds._drawdowns: net drawdown, staff
+    products and GLK1744 out), the segment as core.segments spells COMMERCIAL
+    (LARGE ENTERPRISES)."""
+    from core.segments import segment_synonyms
+
+    from .bb_live_feeds import _rows
+
+    segments = sorted(segment_synonyms("COMMERCIAL"))
+    up_to = _month_end(year, month) + datetime.timedelta(days=1)
+    rows = _rows("""
+        SELECT COALESCE(SUM(COALESCE(net_drawdown, 0)), 0), COUNT(*),
+               MAX(drawdown_dt)
+        FROM drawdown_daily
+        WHERE drawdown_dt >= %s AND drawdown_dt < %s
+          AND UPPER(BTRIM(COALESCE(customer_segment, ''))) = ANY(%s)
+          AND COALESCE(product_desc, '') NOT ILIKE '%%STAFF%%'
+          AND COALESCE(salesperson, '') NOT ILIKE '%%GLK1744%%'""",
+                 [datetime.date(year, 1, 1), up_to, segments], timeout_ms)
+    total, count, latest = rows[0] if rows else (0, 0, None)
+    if not count:
+        return None, "", (f"drawdown_daily has no commercial-segment drawdown "
+                          f"between 1 Jan and {up_to - datetime.timedelta(days=1):%d %b %Y}")
+    return (float(total),
+            f"commercial segment net drawdowns, year to date, {count} drawdowns "
+            f"to {latest:%d %b %Y} (drawdown report)", "")
+
+
+TEAM_READERS = {"commercial_drawdowns": commercial_drawdowns}
+
+
+def team_value(measure, year, month):
+    reader = team_line(measure)
+    if reader is None:
+        return None, "", "no reader for this line"
+    return TEAM_READERS[reader](year, month)
+
+
 def value(feed, holder, year, month, definition=None, wait=False):
     """(value, label, why) - the line's figure for ``month``."""
     reader = str(reader_of(feed) or "")

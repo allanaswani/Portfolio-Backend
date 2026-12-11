@@ -493,3 +493,16 @@ class NoCodeWhenKpisChangeTests(TestCase):
         self.assertEqual(m["split"], {"category": "sme", "at": 30_000_000.0})
         self.assertEqual(rlf._category("BL", "25000000"), "sme<30m")
         self.assertEqual(rlf._category("AF", None), "Asset Finance loans")
+
+
+class CommercialTeamLineTests(TestCase):
+    """The typed commercial disbursement line reads the commercial segment's
+    drawdowns (asked 11 Dec 2026); other typed lines keep the desk's figure."""
+
+    def test_the_card_measure_finds_its_reader_however_spaced(self):
+        from . import rbo_live_feeds as rlf
+
+        self.assertEqual(rlf.team_line("Commercial Loans '000  Disbusements "),
+                         "commercial_drawdowns")
+        self.assertIsNone(rlf.team_line("Commercial FX Income"))
+        self.assertIsNone(rlf.team_line("Reporting"))

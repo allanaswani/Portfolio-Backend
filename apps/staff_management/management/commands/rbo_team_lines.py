@@ -72,6 +72,19 @@ class Command(BaseCommand):
                     continue        # read from the template: not a typed line
                 typed.setdefault(label, {}).setdefault(float(value), []).append(sheet)
 
+        # ── The typed lines a reader now gives: its figure for the desk's month
+        from apps.staff_management import rbo_live_feeds as rlf
+
+        for label in sorted(typed):
+            if not rlf.team_line(label):
+                continue
+            got, how, why = rlf.team_value(label, opts["year"], month)
+            for value in sorted(typed[label]):
+                gap = "" if got is None else f"  difference {got - value:,.2f}"
+                w(f"LIVE {label}: desk {value:,.2f} for {first:%b %Y}, read "
+                  f"{'-' if got is None else f'{got:,.2f}'}{gap}  ({how or why})")
+        w("")
+
         # ── The team, and what the warehouse gives for it ─────────────────
         unit = opts["unit"].strip().lower()
         team = sorted({
