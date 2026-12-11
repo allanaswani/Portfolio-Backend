@@ -67,11 +67,12 @@ class ReferralListCreateView(generics.ListCreateAPIView):
     filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
     filterset_fields = [
         "status", "assigned_to", "is_possible_duplicate", "staff_verified",
-        "branch", "segment", "department",
+        "branch", "segment", "department", "product_code", "referrer_type",
     ]
     search_fields = [
         "referral_ref", "customer_name", "national_id", "phone",
         "pf_number", "sales_code", "email", "branch", "segment", "department",
+        "product_name", "referrer_name",
     ]
     ordering_fields = ["created_at", "allocated_at", "status", "customer_name"]
 
@@ -292,7 +293,34 @@ class ReferralStatsView(APIView):
             "rejected": by_status.get(Referral.STATUS_REJECTED, 0),
             "expired": by_status.get(Referral.STATUS_EXPIRED, 0),
             "possible_duplicates": qs.filter(is_possible_duplicate=True).count(),
+            # Referrals and conversions per product, most referred first.
+            # Referrals made before products were asked for count as "".
+            "by_product": [
+                {"code": r["product_code"], "name": r["product_name"], "group": r["product_group"],
+                 "total": r["total"], "converted": r["converted"]}
+                for r in qs.values("product_code", "product_name", "product_group")
+                .annotate(total=Count("id"),
+                          converted=Count("id", filter=Q(status=Referral.STATUS_CONVERTED)))
+                .order_by("-total", "product_name")
+            ],
         })
+
+
+@extend_schema(tags=["Referrals"])
+class ReferralProductsView(APIView):
+    """The bank's own products (product_mapping) for the referral form. Under
+    /referrals/ so a Postbank account, confined to this module, can read it."""
+
+    permission_classes = ACCESS
+
+    def get(self, request):
+        from apps.portfolio.bank_products import bank_products
+
+        try:
+            return Response(bank_products())
+        except Exception:  # noqa: BLE001
+            return Response({"detail": "The bank's product list could not be read."},
+                            status=status.HTTP_503_SERVICE_UNAVAILABLE)
 
 
 @extend_schema(tags=["Referrals"])

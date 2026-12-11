@@ -7,6 +7,7 @@ urlpatterns = [
     path("stats/", v.ReferralStatsView.as_view()),
     path("telesales-agents/", v.TelesalesAgentsView.as_view()),
     path("departments/", v.ReferralDepartmentsView.as_view()),
+    path("products/", v.ReferralProductsView.as_view()),
     path("report/", v.ReferralMonthlyReportView.as_view()),
 
     # Pipeline actions (specific routes before the <pk> catch-all)

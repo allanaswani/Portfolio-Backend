@@ -336,21 +336,9 @@ class FeedbackProductsView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        with connection.cursor() as cur:
-            cur.execute(
-                """
-                SELECT code, product_description, product_map FROM (
-                    SELECT DISTINCT ON (code) code::text AS code, TRIM(product_description) AS product_description,
-                           NULLIF(TRIM(product_map::text), '') AS product_map
-                    FROM product_mapping
-                    WHERE code IS NOT NULL AND NULLIF(TRIM(product_description), '') IS NOT NULL
-                    ORDER BY code, ctid DESC
-                ) p
-                ORDER BY product_map NULLS LAST, product_description
-                """
-            )
-            rows = [{"code": c, "name": n, "group": g or "Other"} for c, n, g in cur.fetchall()]
-        return Response(rows)
+        from .bank_products import bank_products
+
+        return Response(bank_products())
 
 
 @extend_schema(tags=["Portfolio — Feedback"])

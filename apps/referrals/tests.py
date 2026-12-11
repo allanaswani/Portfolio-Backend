@@ -1,6 +1,7 @@
 """Tests for the Referral module: validation, RBAC scoping, allocation, retention."""
 
 from datetime import timedelta
+from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
@@ -12,6 +13,25 @@ from .models import Referral
 from .rbac import AGENT_GROUP, POSTBANK_GROUP, SUPERVISOR_GROUP, USER_GROUP
 
 User = get_user_model()
+
+#: Stands in for product_mapping, which the test database does not have.
+PRODUCTS = [
+    {"code": "101", "name": "HF Whizz Savings", "group": "SAVINGS"},
+    {"code": "205", "name": "Home Loan", "group": "MORTGAGE"},
+]
+_patches = []
+
+
+def setUpModule():
+    for target in ("apps.portfolio.bank_products.bank_products",):
+        p = patch(target, return_value=PRODUCTS)
+        p.start()
+        _patches.append(p)
+
+
+def tearDownModule():
+    for p in _patches:
+        p.stop()
 
 
 def make_user(username, group=None, **kw):
@@ -34,6 +54,7 @@ class ReferralValidationTests(APITestCase):
             "national_id": "29384756",
             "phone": "0712345678",
             "email": "jane@example.com",
+            "product_code": "101",
         }
         base.update(over)
         return base
@@ -352,7 +373,7 @@ class PostbankReferrerTests(APITestCase):
 
     def _payload(self, **over):
         base = {"customer_name": "John Otieno", "national_id": "30111222",
-                "phone": "0711222333"}
+                "phone": "0711222333", "product_code": "205"}
         base.update(over)
         return base
 
@@ -520,3 +541,65 @@ class ReferralReportTests(APITestCase):
         self.assertEqual(message.to, ["telesales@example.com"])
         self.assertIn("1 from HFCB staff, 2 from Postbank", message.body)
         self.assertTrue(message.attachments[0][0].startswith("Referrals Report"))
+
+
+class ReferralProductTests(APITestCase):
+    """A referral names one of the bank's own products (product_mapping)."""
+
+    def setUp(self):
+        self.capturer = make_user("capturer", group=USER_GROUP)
+        self.client.force_authenticate(self.capturer)
+
+    def _post(self, **over):
+        body = {"pf_number": "12345", "customer_name": "Ann Mwangi",
+                "national_id": "28111222", "phone": "0733111222"}
+        body.update(over)
+        return self.client.post("/referrals/", body, format="json")
+
+    def test_product_is_required_on_a_new_referral(self):
+        res = self._post()
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("product_code", res.data)
+
+    def test_a_code_that_is_not_the_banks_is_refused(self):
+        res = self._post(product_code="999")
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("product_code", res.data)
+
+    def test_name_and_group_come_from_the_list_not_the_request(self):
+        res = self._post(product_code="205", product_name="Something else")
+        self.assertEqual(res.status_code, 201, res.content)
+        ref = Referral.objects.get(pk=res.data["id"])
+        self.assertEqual((ref.product_code, ref.product_name, ref.product_group),
+                         ("205", "Home Loan", "MORTGAGE"))
+
+    def test_an_unreadable_list_refuses_rather_than_guesses(self):
+        with patch("apps.portfolio.bank_products.bank_products", side_effect=RuntimeError):
+            res = self._post(product_code="205")
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("could not be read", str(res.data["product_code"]))
+
+    def test_products_endpoint_is_open_to_postbank(self):
+        self.client.force_authenticate(make_user("pb", group=POSTBANK_GROUP))
+        res = self.client.get("/referrals/products/")
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual([p["code"] for p in res.data], ["101", "205"])
+
+    def test_old_referral_without_product_still_updates(self):
+        old = Referral.objects.create(pf_number="1", customer_name="Old", national_id="111111",
+                                      phone="+254700000001", created_by=self.capturer)
+        res = self.client.patch(f"/referrals/{old.id}/", {"email": "old@example.com"},
+                                format="json")
+        self.assertEqual(res.status_code, 200, res.content)
+
+    def test_stats_and_report_count_by_product(self):
+        from . import report
+
+        self._post(product_code="205")
+        self._post(product_code="205", national_id="28111223", phone="0733111223")
+        self._post(product_code="101", national_id="28111224", phone="0733111224")
+        by = {p["code"]: p["total"] for p in self.client.get("/referrals/stats/").data["by_product"]}
+        self.assertEqual(by, {"205": 2, "101": 1})
+        now = timezone.localdate()
+        rows = report.product_rows(report.received(now.year, now.month))
+        self.assertEqual([r[:2] for r in rows], [["Home Loan", 2], ["HF Whizz Savings", 1]])

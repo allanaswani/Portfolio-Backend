@@ -46,7 +46,7 @@ SOURCES = [Referral.REFERRER_HFCB, Referral.REFERRER_POSTBANK]
 
 ROW_HEADERS = [
     "Reference", "Received", "Source", "Referrer sales code", "Referrer name",
-    "Referrer PF", "Customer", "Branch", "Segment", "Status", "Assigned to",
+    "Referrer PF", "Customer", "Product", "Branch", "Segment", "Status", "Assigned to",
     "Assignee sales code", "Contacted on", "Converted on",
 ]
 
@@ -81,6 +81,7 @@ def _record(r, assigned_name):
         "referrer": (r.referrer_name or r.verified_staff_name or "").strip(),
         "pf": (r.pf_number or "").strip(),
         "customer": r.customer_name,
+        "product": (getattr(r, "product_name", "") or "").strip(),
         "branch": r.branch or "",
         "segment": r.segment or "",
         "status": r.status,
@@ -188,9 +189,25 @@ def referrer_rows(records):
     return rows
 
 
+def product_rows(records):
+    """One row per product, most referred first. Referrals made before the
+    form asked for a product show as "(not recorded)"."""
+    groups = defaultdict(Counter)
+    for r in records:
+        groups[r["product"] or "(not recorded)"][r["status"]] += 1
+    rows = []
+    for product, c in groups.items():
+        n = sum(c.values())
+        conv = c.get(Referral.STATUS_CONVERTED, 0)
+        rej = c.get(Referral.STATUS_REJECTED, 0) + c.get(Referral.STATUS_EXPIRED, 0)
+        rows.append([product, n, conv, rej, n - conv - rej, _rate(conv, n)])
+    rows.sort(key=lambda row: (-row[1], row[0]))
+    return rows
+
+
 def detail_rows(records):
     return [[r["ref"], r["received"], SOURCE_LABEL.get(r["source"], r["source"]),
-             r["code"], r["referrer"], r["pf"], r["customer"], r["branch"],
+             r["code"], r["referrer"], r["pf"], r["customer"], r["product"], r["branch"],
              r["segment"], STATUS_LABEL.get(r["status"], r["status"]),
              r["assigned"], r["assigned_code"], r["contacted"], r["converted"]]
             for r in records]
@@ -214,6 +231,11 @@ def build_sheets(year, month):
                      "Converted", "Rejected or expired", "Still open",
                      "Conversion %"],
          "rows": referrer_rows(records)},
+        {"title": "By product",
+         "note": f"Referrals received in {label}, by the product the customer was referred for.",
+         "headers": ["Product", "Received", "Converted", "Rejected or expired", "Still open",
+                     "Conversion %"],
+         "rows": product_rows(records)},
         {"title": "Postbank referrals",
          "note": f"Every referral from Postbank received in {label}.",
          "headers": ROW_HEADERS, "rows": detail_rows(postbank)},

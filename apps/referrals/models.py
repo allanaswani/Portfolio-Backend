@@ -104,6 +104,16 @@ class Referral(TimeStamped):
     phone = models.CharField(max_length=20)
     email = models.EmailField(blank=True)
 
+    # ── Product the customer is referred for ──────────────────────────────────
+    # One of the bank's own products (``product_mapping``, see
+    # ``apps.portfolio.bank_products``). The name and group are kept as they
+    # stood when the referral was made, so a later rename of the product does
+    # not rewrite what was referred. Required on new referrals (serializer);
+    # blank on those made before Dec 2026.
+    product_code = models.CharField(max_length=20, blank=True)
+    product_name = models.CharField(max_length=200, blank=True)
+    product_group = models.CharField(max_length=120, blank=True)
+
     # ── Tracking (branch / segment) ───────────────────────────────────────────
     # Selected from the canonical BRANCH_CHOICES / SEGMENT_CHOICES so referrals can
     # be grouped and filtered by branch and segment. Optional at capture.
@@ -149,6 +159,7 @@ class Referral(TimeStamped):
             models.Index(fields=["assigned_to"]),
             models.Index(fields=["created_by"]),
             models.Index(fields=["referrer_type", "sales_code"]),
+            models.Index(fields=["product_code"]),
         ]
 
     def __str__(self):

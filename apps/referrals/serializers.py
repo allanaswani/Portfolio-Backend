@@ -11,6 +11,8 @@ import re
 
 from rest_framework import serializers
 
+from apps.portfolio.bank_products import find_product
+
 from .models import Referral
 from .rbac import is_postbank
 from .staff import verify_staff
@@ -65,6 +67,8 @@ class ReferralSerializer(serializers.ModelSerializer):
             "assigned_sales_code",
             "contacted_at",
             "converted_at",
+            "product_name",
+            "product_group",
         ]
 
     # ── Field validation ──────────────────────────────────────────────────────
@@ -102,6 +106,27 @@ class ReferralSerializer(serializers.ModelSerializer):
                 attrs[field] = (attrs[field] or "").strip()
 
         errors = {}
+        # The product: required on a new referral, one of the bank's own
+        # (product_mapping). Its name and group are stamped from there, never
+        # taken from the request.
+        if "product_code" in attrs or self.instance is None:
+            code = (attrs.get("product_code") or "").strip()
+            if not code:
+                if self.instance is None:
+                    errors["product_code"] = "Choose the product the customer is referred for."
+                else:
+                    attrs.update(product_code="", product_name="", product_group="")
+            else:
+                try:
+                    product = find_product(code)
+                except Exception:  # noqa: BLE001 - say so rather than save a guess
+                    product, errors["product_code"] = None, (
+                        "The bank's product list could not be read just now. Try again.")
+                if product:
+                    attrs.update(product_code=product["code"], product_name=product["name"],
+                                 product_group=product["group"])
+                elif "product_code" not in errors:
+                    errors["product_code"] = "That is not one of the bank's products."
         if kind == Referral.REFERRER_POSTBANK:
             if not (current("sales_code") or "").strip():
                 errors["sales_code"] = "Enter the Postbank referrer's sales code."
