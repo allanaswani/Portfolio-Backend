@@ -19,7 +19,11 @@ from the CX team's own workbooks, which hold the whole year month by month:
 
 One return per kind and year is kept (``BoWorkbookFile`` kind
 ``cx_return:crm:2026`` / ``cx_return:kyc:2026``); loading the next copy of the
-file replaces it. A card month reads the running total of the months up to it.
+file replaces it. **Commercial CRM logs - <year>.xlsx** (sheet "Commercial RM",
+the person under "Name", their title in the CRM LOG column) is a return of its
+own, ``cx_return:crm:2026:commercial-rm``, kept BESIDE the branch one - it once
+replaced it. A person's CRM line reads every CRM return of the year.
+A card month reads the running total of the months up to it.
 Text in a month cell (``TSC``) is no figure, never a nought.
 """
 from __future__ import annotations
@@ -72,9 +76,17 @@ def read(stream):
         rows = [list(r) for r in sheet.iter_rows(values_only=True)]
         for at, row in enumerate(rows[:10]):
             heads = [str(c or "").strip().upper() for c in row]
+            part = ""
             if any("CRM LOG" in h for h in heads):
                 kind, label_col = CRM, next(i for i, h in enumerate(heads) if "CRM LOG" in h)
                 branch_col = heads.index("BRANCH") if "BRANCH" in heads else None
+                if "NAME" in heads:
+                    # Commercial CRM logs - 2026.xlsx: the person is under
+                    # "Name" and the CRM LOG column holds their TITLE
+                    # ("RELATIONSHIP OFFICER - COMMERCIAL" on every row). It is
+                    # a return of its own, kept beside the branch one.
+                    label_col = heads.index("NAME")
+                    part = _slug(sheet.title)
             elif "BRANCH NAME" in heads and any(_month_of(h) == 1 for h in heads):
                 kind, label_col = KYC, heads.index("BRANCH NAME")
                 branch_col = label_col
@@ -83,7 +95,9 @@ def read(stream):
             months = {i: _month_of(h) for i, h in enumerate(heads)
                       if _month_of(h) and "CUMULATIVE" not in h and "TARGET" not in h}
             year = _year(sheet.title, heads, getattr(stream, "name", ""))
-            return _rows(kind, year, rows[at + 1:], label_col, branch_col, months)
+            found = _rows(kind, year, rows[at + 1:], label_col, branch_col, months)
+            found["part"] = part
+            return found
     raise ValueError("neither a CRM LOGS nor a Data Update return: no header "
                      "row with 'CRM LOG IN CREDITIALS' or 'BRANCH NAME' + months")
 
@@ -117,25 +131,57 @@ def _rows(kind, year, rows, label_col, branch_col, months):
     return {"kind": kind, "year": year, "rows": out, "skipped": skipped}
 
 
+def _slug(text):
+    return re.sub(r"[^a-z0-9]+", "-", str(text or "").lower()).strip("-")[:20]
+
+
+def key_of(found):
+    """``cx_return:crm:2026`` for the branch return; a return of its own (the
+    Commercial RMs') is ``cx_return:crm:2026:commercial-rm`` beside it."""
+    key = KIND.format(found["kind"], found["year"])
+    return f"{key}:{found['part']}" if found.get("part") else key
+
+
+def label_of(found):
+    label = LABELS.get(found.get("kind"), str(found.get("kind")))
+    words = str(found.get("part") or "").split("-")
+    part = " ".join(w.upper() if len(w) <= 3 else w.capitalize() for w in words if w)
+    return f"{label} · {part}" if part else label
+
+
+def _keys(kind, year):
+    from .models import BoWorkbookFile
+
+    base = KIND.format(kind, year)
+    return BoWorkbookFile.objects.filter(kind__regex=rf"^{re.escape(base)}(:.+)?$")
+
+
 def save(found, file_name="", loaded_by=""):
+    """Store the return in its own slot. A file stored under another slot of
+    the same kind and year by the same name is dropped: it was this file read
+    the old way (the Commercial return once overwrote the branch one)."""
     from django.core.cache import cache
 
     from .workbook_cards import save_file
 
-    key = KIND.format(found["kind"], found["year"])
+    key = key_of(found)
+    if file_name:
+        _keys(found["kind"], found["year"]).filter(file_name=file_name).exclude(kind=key).delete()
     save_file(key, found, file_name, loaded_by)
-    cache.delete(key)
+    cache.delete(KIND.format(found["kind"], found["year"]))
 
 
 def _loaded(kind, year):
+    """Every return of the kind for the year, their rows together."""
     from django.core.cache import cache
-
-    from .workbook_cards import saved
 
     key = KIND.format(kind, year)
     data = cache.get(key)
     if data is None:
-        data = saved(key) or {}
+        rows = []
+        for stored in _keys(kind, year).order_by("kind"):
+            rows += (stored.payload or {}).get("rows") or []
+        data = {"rows": rows} if rows else {}
         cache.set(key, data, 3600)
     return data
 

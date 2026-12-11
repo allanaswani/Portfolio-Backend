@@ -121,6 +121,52 @@ class RunningTotalTests(TestCase):
         self.assertEqual(cx.running_total("kyc", 2026, 8, branches=("AMUTHAMA", "Rehani")), 40)
 
 
+def commercial_crm_logs():
+    """Commercial CRM logs - 2026.xlsx as the CX team sent it on 11 Dec 2026."""
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Commercial RM"
+    ws.append(["Name", "CRM LOG IN CREDITIALS", "Jan", "Feb", "March", "April", "May",
+               "June", "July", "Aug", "Sept", "Oct", "Nov ", "Dec", "CUMULATIVE 2026"])
+    title = "RELATIONSHIP OFFICER - COMMERCIAL"
+    ws.append(["Terry Simpson", title, None, None, None, 24, 16, 26, 23, 18, 11, 8, 5])
+    ws.append(["Sarah Nzeli", title, None, None, None, 0, 0, 0, 0, 0, 0, 0, 0])
+    ws.append(["Marthar Omulama", title, None, None, None, 22, 5, 2, 5, 7, 6, 4, 2])
+    out = _bytes(wb)
+    out.name = "Commercial CRM logs - 2026.xlsx"
+    return out
+
+
+class CommercialReturnTests(TestCase):
+    def test_the_person_is_the_name_column_not_the_title(self):
+        found = cx.read(commercial_crm_logs())
+        self.assertEqual(found["part"], "commercial-rm")
+        self.assertEqual([r["label"] for r in found["rows"]],
+                         ["Terry Simpson", "Sarah Nzeli", "Marthar Omulama"])
+
+    def test_it_sits_beside_the_branch_return_and_both_are_read(self):
+        cx.save(cx.read(crm_logs()), "CRM LOGS - 2026.xlsx")
+        cx.save(cx.read(commercial_crm_logs()), "Commercial CRM logs - 2026.xlsx")
+        # Terry: 24+16+26+23+18+11+8+5 to November.
+        self.assertEqual(cx.running_total("crm", 2026, 11, names=("Terry Simpson",)), 131)
+        self.assertEqual(cx.running_total("crm", 2026, 9, names=("Terry Simpson",)), 118)
+        # The branch return is still there.
+        self.assertEqual(cx.running_total("crm", 2026, 8, names=("Henry Serem",)), 798)
+
+    def test_reloading_drops_the_copy_stored_under_the_branch_slot(self):
+        # What the first load did: the commercial file read the old way,
+        # stored in the branch return's slot.
+        old = cx.read(commercial_crm_logs())
+        old["part"] = ""
+        cx.save(old, "Commercial CRM logs - 2026.xlsx")
+        cx.save(cx.read(commercial_crm_logs()), "Commercial CRM logs - 2026.xlsx")
+        from .models import BoWorkbookFile
+        self.assertEqual(list(BoWorkbookFile.objects.filter(kind__startswith="cx_return:crm")
+                              .values_list("kind", flat=True)),
+                         ["cx_return:crm:2026:commercial-rm"])
+        self.assertEqual(cx.label_of(cx.read(commercial_crm_logs())), "CRM logs · Commercial RM")
+
+
 class CardTests(TestCase):
     def test_the_october_card_reads_the_kyc_return(self):
         scorecards = book()

@@ -2350,7 +2350,7 @@ class CxReturnsView(APIView):
             filled = [int(m) for row in data.get("rows") or []
                       for m in (row.get("months") or {})]
             out.append({"kind": data.get("kind"),
-                        "label": cx_returns.LABELS.get(data.get("kind"), r.kind),
+                        "label": cx_returns.label_of(data) if data.get("kind") else r.kind, "part": data.get("part") or "",
                         "year": data.get("year"), "file_name": r.file_name,
                         "loaded_by": r.loaded_by, "loaded_at": r.loaded_at,
                         "rows": len(data.get("rows") or []),
@@ -2374,7 +2374,7 @@ class CxReturnsView(APIView):
                             status=400)
         cx_returns.save(found, upload.name, request.user.username)
         filled = [int(m) for row in found["rows"] for m in row["months"]]
-        return Response({"kind": found["kind"], "label": cx_returns.LABELS[found["kind"]],
+        return Response({"kind": found["kind"], "label": cx_returns.label_of(found), "part": found.get("part") or "",
                          "year": found["year"], "rows": len(found["rows"]),
                          "latest_month": max(filled), "skipped": found["skipped"]},
                         status=201)
