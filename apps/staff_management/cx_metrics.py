@@ -355,6 +355,46 @@ def for_rm(sales_code, period=None):
     }
 
 
+#: The team whose contactability the Retail Back Office's commercial staff are
+#: scored on (their Portfolio Engagement line): staff_employee_data.staff_unit,
+#: compared trimmed and case-folded. Asked 11 Dec 2026: "for portfolio
+#: engagement use the average of the commercial rms" - a relationship officer
+#: holds no book of their own and CX do not survey them.
+COMMERCIAL_UNIT = "commercial banking"
+
+
+def commercial_average(period):
+    """``(mean contactability, RMs averaged, RMs in the unit)`` for ``period``.
+
+    The RMs are everyone whose staff unit is Commercial Banking; the mean is
+    over those of them CX gave a contactability figure for in ``period`` (a
+    "give full marks" RM has none, so is not counted as 100% or as 0). The
+    mean is None when the unit is empty or CX surveyed none of it.
+    """
+    from .models import CxRmMetric, StaffEmployeeData
+
+    codes = {
+        (code or "").strip().upper()
+        for code, unit in StaffEmployeeData.objects.values_list(
+            "sales_code", "staff_unit")
+        if (unit or "").strip().lower() == COMMERCIAL_UNIT and (code or "").strip()
+    }
+    if not codes:
+        return None, 0, 0
+    figures = {}
+    # Oldest first, so a corrected row for the same RM replaces the earlier one.
+    for code, value in (CxRmMetric.objects
+                        .filter(period=period, contactability__isnull=False)
+                        .order_by("updated_at")
+                        .values_list("sales_code", "contactability")):
+        code = (code or "").strip().upper()
+        if code in codes:
+            figures[code] = value
+    if not figures:
+        return None, 0, len(codes)
+    return sum(figures.values()) / len(figures), len(figures), len(codes)
+
+
 def coverage(period=None):
     """How much of the roster CX have figures for, and what is unmatched.
 

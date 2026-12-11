@@ -14,8 +14,9 @@ sources the platform already reads for the other cards:
   card's target is policies (2 a year), not premiums;
 * ``HFDI_Volume`` / ``HFDI_Value`` - HFDI and affordable-housing property sold,
   units and value (``property_units`` / ``property_value``);
-* ``Commercial_Contactability`` - the CX survey's contactability
-  (``cx_contactability``);
+* ``Commercial_Contactability`` (Portfolio Engagement) - the CX survey's
+  contactability averaged over the Commercial Banking RMs
+  (``cx:commercial_average``, cx_metrics.commercial_average);
 * ``Commercial_Accounts`` - accounts opened, year to date (``new_accounts``);
 * ``Commercial_CRM`` - the CX team's CRM logs return, the person's running
   total (cx_returns);
@@ -97,6 +98,8 @@ READERS = {
     **{f"engine:{key}": f"the platform's {key.replace('_', ' ')} reader"
        for key in sorted(set(ENGINE_KEYS.values()))},
     "cx_crm": "the CX team's CRM logs return, the person's running total",
+    "cx:commercial_average": "the CX survey's contactability, averaged over the "
+                             "Commercial Banking RMs (staff unit)",
     "iapply:total": "iApply loan TAT report by the analyst's sign-in: turnaround / actions",
     "iapply:returns": "iApply loan TAT report by the analyst's sign-in: returned actions",
     "iapply:category:<category>": "the same, for one analyst category of the TAT mapping",
@@ -104,6 +107,10 @@ READERS = {
 DEFAULT_SOURCES = {
     **{sheet: f"engine:{key}" for sheet, key in ENGINE_KEYS.items()},
     **{sheet: "cx_crm" for sheet in CRM_FEEDS},
+    # Portfolio Engagement: the commercial RMs' average, not the person's own
+    # survey row (asked 11 Dec 2026). engine:cx_contactability stays a reader
+    # an administrator can map back with rbo_feed_source.
+    "Commercial_Contactability": "cx:commercial_average",
     "TOTAL_TAT": "iapply:total", "RTS": "iapply:returns",
     **{sheet: f"iapply:category:{cat}" for sheet, cat in CATEGORY_FEEDS.items()},
 }
@@ -504,11 +511,34 @@ def crm_value(holder, year, month):
     return float(value), "the CX team's CRM logs return, year to date", ""
 
 
+def commercial_contactability(as_at):
+    """(value, label, why) - the Commercial Banking RMs' mean contactability
+    on the CX survey that had closed by ``as_at``."""
+    from . import cx_metrics
+
+    period = cx_metrics.latest_period(as_at=as_at)
+    if not period:
+        return None, "", (f"CX have loaded no survey period that had closed by "
+                          f"{as_at:%b %Y}")
+    mean, used, unit = cx_metrics.commercial_average(period)
+    if mean is None:
+        why = ("nobody's staff unit is Commercial Banking, so there are no "
+               "commercial RMs to average" if not unit else
+               f"the CX survey for {period} has a contactability figure for none "
+               f"of the {unit} Commercial Banking RMs")
+        return None, "", why
+    return (float(mean),
+            f"CX survey {period}, average of {used} of {unit} Commercial Banking RMs",
+            "")
+
+
 def value(feed, holder, year, month, definition=None, wait=False):
     """(value, label, why) - the line's figure for ``month``."""
     reader = str(reader_of(feed) or "")
     if reader.startswith("engine:"):
         return engine_value(feed, holder, _month_end(year, month))
+    if reader == "cx:commercial_average":
+        return commercial_contactability(_month_end(year, month))
     if reader == "cx_crm":
         return crm_value(holder, year, month)
     if reader.startswith("iapply:"):

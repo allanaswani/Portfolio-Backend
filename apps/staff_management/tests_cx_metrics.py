@@ -616,3 +616,62 @@ class TheDownloadSaysWhyTests(TestCase):
             for row in book.active.iter_rows())
         self.assertIn("Full marks by rule", text)
         self.assertIn("full marks", text.lower())
+
+
+class CommercialAverageTests(TestCase):
+    """Portfolio Engagement on the Retail Back Office's commercial cards: the
+    Commercial Banking RMs' mean contactability (asked 11 Dec 2026)."""
+
+    def staff(self, pf, code, unit):
+        from .models import StaffEmployeeData
+
+        StaffEmployeeData.objects.create(
+            staff_pf_number=pf, staff_name=f"RM {pf}", staff_email=f"{pf}@x",
+            sales_code=code, department="Commercial", staff_unit=unit,
+            staff_org_unit=unit, job_title="RM",
+            employment_date=datetime.date(2020, 1, 1),
+            employee_category="front_office")
+
+    def cx(self, code, contactability, full_marks=False):
+        cx_metrics.save([{
+            "period": "2026-Q3", "rm_name": f"name {code}", "sales_code": code,
+            "contactability": contactability, "csat": None,
+            "full_marks": full_marks, "note": "", "source": ""}], [], who="cx")
+
+    def test_the_mean_is_over_the_commercial_rms_cx_surveyed(self):
+        self.staff(1, "CB1", "Commercial Banking")
+        self.staff(2, "CB2", " commercial banking ")
+        self.staff(3, "CB3", "Commercial Banking")     # full marks: not averaged
+        self.staff(4, "CB4", "Commercial Banking")     # not surveyed
+        self.staff(5, "PB1", "Westlands")              # not commercial
+        self.cx("CB1", 0.8)
+        self.cx("CB2", 0.6)
+        self.cx("CB3", None, full_marks=True)
+        self.cx("PB1", 0.1)
+        mean, used, unit = cx_metrics.commercial_average("2026-Q3")
+        self.assertAlmostEqual(mean, 0.7)
+        self.assertEqual((used, unit), (2, 4))
+
+    def test_no_commercial_rm_surveyed_gives_no_figure_and_says_why(self):
+        from . import rbo_live_feeds as rlf
+
+        self.staff(1, "CB1", "Commercial Banking")
+        self.cx("PB1", 0.5)
+        got, _label, why = rlf.commercial_contactability(datetime.date(2026, 12, 31))
+        self.assertIsNone(got)
+        self.assertIn("none of the 1 Commercial Banking RMs", why)
+
+    def test_the_portfolio_engagement_line_reads_the_average(self):
+        from . import rbo_live_feeds as rlf
+
+        self.assertEqual(rlf.reader_of("Commercial_Contactability"),
+                         "cx:commercial_average")
+        self.assertTrue(rlf.handles("Commercial_Contactability"))
+        self.staff(1, "CB1", "Commercial Banking")
+        self.staff(2, "CB2", "Commercial Banking")
+        self.cx("CB1", 0.9)
+        self.cx("CB2", 0.7)
+        got, label, why = rlf.value("Commercial_Contactability", None, 2026, 12)
+        self.assertAlmostEqual(got, 0.8)
+        self.assertEqual(why, "")
+        self.assertIn("average of 2 of 2 Commercial Banking RMs", label)
