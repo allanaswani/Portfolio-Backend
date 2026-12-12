@@ -24,6 +24,22 @@ _PHONE_RE = re.compile(r"^(?:\+?254|0)?([17]\d{8})$")
 _NATIONAL_ID_RE = re.compile(r"^\d{6,9}$")
 
 
+#: An iApply application ID (cr_lamast.la_id): letters then digits, as the
+#: applications read so far are keyed - RL20369, CL11294, AF1536, CD1123, PD2482.
+#: The shape only catches a mistyped entry; whether the application exists,
+#: and is this customer's, is checked in iApply before any commission is paid.
+_IAPPLY_ID_RE = re.compile(r"^[A-Z]{1,4}\d{1,10}$")
+
+
+def normalize_iapply_application_id(raw) -> str:
+    """'rl 20369 ' -> 'RL20369'; raises on anything not shaped like an iApply ID."""
+    value = re.sub(r"\s+", "", str(raw or "")).upper()
+    if not _IAPPLY_ID_RE.match(value):
+        raise serializers.ValidationError(
+            "Enter the iApply application ID as it appears in iApply, e.g. RL20369.")
+    return value
+
+
 def normalize_kenyan_phone(raw: str) -> str:
     """Validate and canonicalise a Kenyan phone number to ``+254XXXXXXXXX``."""
     compact = re.sub(r"[\s\-()]", "", raw or "")
@@ -69,6 +85,8 @@ class ReferralSerializer(serializers.ModelSerializer):
             "converted_at",
             "product_name",
             "product_group",
+            # Set only by the status endpoint, when the referral is converted.
+            "iapply_application_id",
         ]
 
     # ── Field validation ──────────────────────────────────────────────────────

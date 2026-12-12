@@ -47,7 +47,7 @@ SOURCES = [Referral.REFERRER_HFCB, Referral.REFERRER_POSTBANK]
 ROW_HEADERS = [
     "Reference", "Received", "Source", "Referrer sales code", "Referrer name",
     "Referrer PF", "Customer", "Product", "Branch", "Segment", "Status", "Assigned to",
-    "Assignee sales code", "Contacted on", "Converted on",
+    "Assignee sales code", "Contacted on", "Converted on", "iApply application",
 ]
 
 
@@ -89,6 +89,7 @@ def _record(r, assigned_name):
         "assigned_code": r.assigned_sales_code or "",
         "contacted": r.contacted_at,
         "converted": r.converted_at,
+        "iapply": (getattr(r, "iapply_application_id", "") or "").strip(),
     }
 
 
@@ -209,7 +210,7 @@ def detail_rows(records):
     return [[r["ref"], r["received"], SOURCE_LABEL.get(r["source"], r["source"]),
              r["code"], r["referrer"], r["pf"], r["customer"], r["product"], r["branch"],
              r["segment"], STATUS_LABEL.get(r["status"], r["status"]),
-             r["assigned"], r["assigned_code"], r["contacted"], r["converted"]]
+             r["assigned"], r["assigned_code"], r["contacted"], r["converted"], r["iapply"]]
             for r in records]
 
 

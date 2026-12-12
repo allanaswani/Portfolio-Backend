@@ -239,6 +239,75 @@ class ReferralAllocationTests(APITestCase):
         self.assertEqual(self.ref.status, Referral.STATUS_CONVERTED)
         self.assertIsNotNone(self.ref.converted_at)
 
+    def _postbank(self, **kw):
+        ref = Referral.objects.create(
+            referrer_type=Referral.REFERRER_POSTBANK, sales_code="PB01", referrer_name="Jane",
+            customer_name="B", national_id="222222", phone="+254712000002",
+            created_by=self.capturer, assigned_to=self.agent, status=Referral.STATUS_CONTACTED, **kw)
+        self.client.force_authenticate(self.agent)
+        return ref
+
+    def test_postbank_conversion_needs_the_iapply_application(self):
+        ref = self._postbank()
+        res = self.client.post(f"/referrals/{ref.id}/status/", {"status": "converted"}, format="json")
+        self.assertEqual(res.status_code, 400, res.content)
+        self.assertIn("iapply_application_id", res.data)
+        ref.refresh_from_db()
+        self.assertEqual(ref.status, Referral.STATUS_CONTACTED)
+
+    def test_postbank_conversion_records_the_application_normalised(self):
+        ref = self._postbank()
+        res = self.client.post(f"/referrals/{ref.id}/status/",
+                               {"status": "converted", "iapply_application_id": " rl 20369 "}, format="json")
+        self.assertEqual(res.status_code, 200, res.content)
+        ref.refresh_from_db()
+        self.assertEqual((ref.status, ref.iapply_application_id), (Referral.STATUS_CONVERTED, "RL20369"))
+        self.assertEqual(res.data["iapply_application_id"], "RL20369")
+
+    def test_badly_shaped_application_id_is_refused(self):
+        ref = self._postbank()
+        for bad in ("20369", "RL-20369", "RL20369X"):
+            res = self.client.post(f"/referrals/{ref.id}/status/",
+                                   {"status": "converted", "iapply_application_id": bad}, format="json")
+            self.assertEqual(res.status_code, 400, bad)
+
+    def test_one_application_credits_one_referral(self):
+        Referral.objects.create(pf_number="9", customer_name="C", national_id="333333",
+                                phone="+254712000003", iapply_application_id="RL20369",
+                                referral_ref="RF-TAKEN")
+        ref = self._postbank()
+        res = self.client.post(f"/referrals/{ref.id}/status/",
+                               {"status": "converted", "iapply_application_id": "RL20369"}, format="json")
+        self.assertEqual(res.status_code, 400, res.content)
+        self.assertIn("RF-TAKEN", str(res.data["iapply_application_id"]))
+
+    def test_the_database_refuses_a_second_referral_on_one_application(self):
+        from django.db import IntegrityError, transaction
+
+        Referral.objects.create(pf_number="9", customer_name="C", national_id="333333",
+                                phone="+254712000003", iapply_application_id="RL1")
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            Referral.objects.create(pf_number="8", customer_name="D", national_id="444444",
+                                    phone="+254712000004", iapply_application_id="RL1")
+        # Blank is not an application: any number of referrals may have none.
+        Referral.objects.create(pf_number="7", customer_name="E", national_id="555555",
+                                phone="+254712000005")
+
+    def test_hfcb_conversion_without_an_application_still_works(self):
+        self.ref.assigned_to = self.agent
+        self.ref.save()
+        self.client.force_authenticate(self.agent)
+        res = self.client.post(f"/referrals/{self.ref.id}/status/", {"status": "converted"}, format="json")
+        self.assertEqual(res.status_code, 200, res.content)
+
+    def test_application_id_cannot_be_set_by_patch(self):
+        ref = self._postbank()
+        self.client.force_authenticate(self.supervisor)
+        res = self.client.patch(f"/referrals/{ref.id}/", {"iapply_application_id": "RL9"}, format="json")
+        self.assertIn(res.status_code, (200, 400))
+        ref.refresh_from_db()
+        self.assertEqual(ref.iapply_application_id, "")
+
     def test_agent_cannot_update_someone_elses_referral(self):
         other_agent = make_user("agent2", group=AGENT_GROUP)
         self.ref.assigned_to = other_agent

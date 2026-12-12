@@ -143,6 +143,15 @@ class Referral(TimeStamped):
     converted_at = models.DateTimeField(null=True, blank=True)
     notes = models.TextField(blank=True)
 
+    # ── What the referral became in iApply ────────────────────────────────────
+    # The iApply application (cr_lamast.la_id, e.g. RL20369) the referred
+    # customer's application was keyed under. Recorded when the referral is
+    # marked converted - required for a Postbank referral, because the
+    # Postbank commission (Strategic Alliance and Distribution Agreement,
+    # Schedule 1) is paid only once that application is checked in iApply.
+    # One application is credited to one referral only (constraint below).
+    iapply_application_id = models.CharField(max_length=30, blank=True, db_index=True)
+
     # Flagged (not blocked) when the same national ID or phone was referred before.
     is_possible_duplicate = models.BooleanField(default=False)
 
@@ -160,6 +169,15 @@ class Referral(TimeStamped):
             models.Index(fields=["created_by"]),
             models.Index(fields=["referrer_type", "sales_code"]),
             models.Index(fields=["product_code"]),
+        ]
+        constraints = [
+            # An iApply application credits one referral, never two: two
+            # referrals naming it would pay one sale twice.
+            models.UniqueConstraint(
+                fields=["iapply_application_id"],
+                condition=~Q(iapply_application_id=""),
+                name="referrals_one_referral_per_iapply_application",
+            ),
         ]
 
     def __str__(self):

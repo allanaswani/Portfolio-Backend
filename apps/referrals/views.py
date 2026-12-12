@@ -171,7 +171,10 @@ class ReferralAllocateView(APIView):
 class ReferralStatusView(APIView):
     """Advance a referral's working status. Assigned agent or a supervisor only.
 
-    Body: ``{"status": "contacted" | "converted" | "rejected", "notes": "..."}``.
+    Body: ``{"status": "contacted" | "converted" | "rejected", "notes": "...",
+    "iapply_application_id": "RL20369"}``. The application ID goes with
+    ``converted``: required for a Postbank referral, unique across referrals,
+    and correctable by posting ``converted`` again.
     Stamps ``contacted_at`` / ``converted_at`` the first time those states are set
     (``converted_at`` also drives the retention clock for converted referrals).
     """
@@ -194,6 +197,39 @@ class ReferralStatusView(APIView):
                 {"status": f"Must be one of {sorted(Referral.AGENT_SETTABLE_STATUSES)}."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+
+        # The iApply application the referral became. Required to convert a
+        # Postbank referral: the Postbank commission is paid only on an
+        # application checked in iApply, so a conversion without one could
+        # never be paid or checked. Optional for HFCB staff referrals.
+        if new_status == Referral.STATUS_CONVERTED:
+            raw = request.data.get("iapply_application_id")
+            if raw is not None and str(raw).strip():
+                from rest_framework.exceptions import ValidationError as DRFValidationError
+
+                from .serializers import normalize_iapply_application_id
+
+                try:
+                    app_id = normalize_iapply_application_id(raw)
+                except DRFValidationError as exc:
+                    return Response({"iapply_application_id": exc.detail[0]},
+                                    status=status.HTTP_400_BAD_REQUEST)
+                other = (Referral.objects.filter(iapply_application_id=app_id)
+                         .exclude(pk=referral.pk).values_list("referral_ref", flat=True).first())
+                if other:
+                    return Response(
+                        {"iapply_application_id":
+                         f"iApply application {app_id} is already recorded on referral {other}."
+                         " One application can be credited to one referral only."},
+                        status=status.HTTP_400_BAD_REQUEST)
+                referral.iapply_application_id = app_id
+            elif (referral.referrer_type == Referral.REFERRER_POSTBANK
+                  and not referral.iapply_application_id):
+                return Response(
+                    {"iapply_application_id":
+                     "Enter the iApply application ID to convert a Postbank referral: "
+                     "its commission is paid only once that application is checked in iApply."},
+                    status=status.HTTP_400_BAD_REQUEST)
 
         referral.status = new_status
         now = timezone.now()
