@@ -4549,11 +4549,11 @@ def _live_card(sales_code, engine_card, as_at):
                               "roster": "the branch DMC roster (BBM)", "started": None})
                 card["staff"] = staff
                 card["sales_code"] = code.upper()
+                # Not the List's earlier name: Nelly Kibet, still on the
+                # branch-manager List for Naivasha, is a BOM (15 Dec 2026).
                 card["coverage_note"] = (
-                    f"{name or code.upper()} is the branch manager for "
-                    f"{_branch_name(branch)} on the branch DMC roster; the "
-                    f"branch-manager List still names {listed.name} "
-                    f"({listed.sales_code}), so this is that branch's card. "
+                    f"{name or code.upper()}, branch manager for "
+                    f"{_branch_name(branch)} on the branch DMC roster. "
                     f"Branch managers' targets are not prorated. "
                     + str(card.get("coverage_note") or "")).strip()
                 return card
