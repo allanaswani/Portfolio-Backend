@@ -2506,6 +2506,10 @@ import threading as _threading  # noqa: E402
 #: The roster person whose template row may be added during one live_card.
 _ADD_ROW = _threading.local()
 
+#: Set while live_card scores an open month: the roster's automatic proration
+#: (roster_proration) applies only then.
+_LIVE = _threading.local()
+
 #: Platform role -> back-office card sheet, for people on no List.
 ROSTER_SHEETS = {**{v: k for k, v in ROLE_CODES.items()},
                  "bo_cash_centre_teller": "CASH_TELLER_SCORECARD"}
@@ -3048,10 +3052,113 @@ def proration_column(entry, columns):
     return "prorate_new" if "prorate_new" in columns else None
 
 
+def roster_starts():
+    """sales code -> (start_date, employment_date, staff_role) off
+    branch_employee_dmc_data, the active row first. Kept ten minutes; {}
+    where the table cannot be read."""
+    from django.core.cache import cache
+    from django.db import connection, transaction
+
+    found = cache.get("workbook_roster_starts")
+    if found is not None:
+        return found
+    found = {}
+    try:
+        with transaction.atomic(), connection.cursor() as cur:
+            cur.execute("""
+                SELECT DISTINCT ON (UPPER(REPLACE(TRIM(sales_code), ' ', '')))
+                       UPPER(REPLACE(TRIM(sales_code), ' ', '')), start_date,
+                       employment_date, TRIM(staff_role)
+                FROM branch_employee_dmc_data
+                WHERE sales_code IS NOT NULL AND TRIM(sales_code) <> ''
+                ORDER BY UPPER(REPLACE(TRIM(sales_code), ' ', '')),
+                         active DESC NULLS LAST, start_date DESC NULLS LAST""")
+            for code, start, employed, role in cur.fetchall():
+                found[code] = (start, employed, role)
+    except Exception:  # noqa: BLE001 - no automatic proration, never no card
+        found = {}
+    cache.set("workbook_roster_starts", found, 600)
+    return found
+
+
+def _list_prorated(book, holder):
+    """Has the desk's List already recorded proration on this person's row?"""
+    grid = book["tables"].get("List") or []
+    row = grid[holder.row] if 0 < holder.row < len(grid) else []
+    for index in proration_columns(book).values():
+        value = row[index] if index < len(row) else None
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and value:
+            return True
+    return False
+
+
+def roster_proration(book, holder):
+    """The proration the branch DMC roster's start_date gives this person →
+    an entry like the admin's, or None (asked 15 Dec 2026: prorate
+    automatically on a move, promotion or new role; branch managers never).
+
+    Only when nothing else has spoken: an administrator's entry wins, and so
+    does a List row the desk already prorated. The roster's start_date is
+    already the first month the target counts for a joiner (employed 1 or
+    14 Sep 2026 -> start 1 Oct 2026, the desk's month-after rule), so a start
+    on the 1st counts from that month and a start later in a month counts
+    from the next one. Employed this year is a joiner; otherwise a role
+    change."""
+    spec = spec_of(book)
+    if spec.book == BRANCH_BUSINESS:
+        return None
+    code = (holder.sales_code or "").upper()
+    if not code or proration().get(code) or _list_prorated(book, holder):
+        return None
+    found = roster_starts().get(code)
+    if not found or not found[0]:
+        return None
+    start, employed, role = found
+    from .live_scorecard import is_branch_manager_title
+
+    if is_branch_manager_title(role) or is_branch_manager_title(holder.role):
+        return None
+    first = counted_from(start)
+    year = book_year(book)
+    if first is None or first.year != year or first.month == 1:
+        return None
+    joined = bool(employed) and employed.year == year
+    return {"reason": "joined" if joined else "role_change",
+            "from": f"{year}-{first.month - 1:02d}", "source": "roster",
+            "start": start.isoformat()}
+
+
+def counted_from(start):
+    """The first month a target counts for a role started on ``start`` →
+    the 1st of that month, or None: that month for a start on the 1st, the
+    next month for any later day."""
+    if not start:
+        return None
+    if isinstance(start, datetime.datetime):
+        start = start.date()
+    if start.day == 1:
+        return start
+    return (start.replace(day=28) + datetime.timedelta(days=4)).replace(day=1)
+
+
+def proration_entries(book, holder):
+    """The admin's entries for this person, else the roster's own → [entry]."""
+    entries = proration().get((holder.sales_code or "").upper())
+    if entries:
+        return entries
+    if not getattr(_LIVE, "on", False):
+        # The months the desk closed are its cards, and the load's proof
+        # recomputes them against its own record: the roster's start date
+        # applies to the live months only.
+        return []
+    auto = roster_proration(book, holder)
+    return [auto] if auto else []
+
+
 def proration_cells(book, holder, month):
     """{List column index: months} for this person and month, from the admin's
-    entries; {} when there are none."""
-    entries = proration().get((holder.sales_code or "").upper())
+    entries or the roster's start date; {} when there are none."""
+    entries = proration_entries(book, holder)
     if not entries:
         return {}
     columns = proration_columns(book)
@@ -3068,7 +3175,7 @@ def proration_cells(book, holder, month):
 
 def proration_note(book, holder, month):
     """The sentence a card carries when the admin's proration applies, or ""."""
-    entries = proration().get((holder.sales_code or "").upper()) or []
+    entries = proration_entries(book, holder)
     columns = proration_columns(book)
     year = book_year(book)
     parts = []
@@ -3084,6 +3191,8 @@ def proration_note(book, holder, month):
             continue
         when = (f"{entry.get('from')} to {entry.get('to')}" if reason[1]
                 else f"from {entry.get('from')}")
+        if entry.get("source") == "roster":
+            when = f"branch DMC roster start date {entry.get('start')}"
         parts.append(f"{reason[2]} ({when}): {months} month(s) out of the "
                      f"target")
     return ("Targets prorated: " + "; ".join(parts) + ".") if parts else ""
@@ -4311,10 +4420,12 @@ def live_card(sales_code, engine_card, as_at):
     """See :func:`_live_card`. The thread-local that lets a roster person's
     row be added to the template copy lives only for this call."""
     _ADD_ROW.row = None
+    _LIVE.on = True
     try:
         return _live_card(sales_code, engine_card, as_at)
     finally:
         _ADD_ROW.row = None
+        _LIVE.on = False
 
 
 def _live_card(sales_code, engine_card, as_at):

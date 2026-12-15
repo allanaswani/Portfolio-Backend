@@ -3437,6 +3437,32 @@ def started_in_role(sales_code, year=None):
     return start
 
 
+def is_branch_manager_title(title):
+    """A branch manager's title (BBM, Branch Business Manager, Branch
+    Manager)? Their targets are never prorated (15 Dec 2026)."""
+    folded = fold(title)
+    return (folded == "bbm" or folded.startswith("bbm ")
+            or folded.startswith("branch business manager")
+            or folded.startswith("branch manager"))
+
+
+def roster_started(row):
+    """The first month the target counts, from the DMC roster row's
+    start_date → a date, or None for a full year or a branch manager.
+
+    The roster's start_date is already the desk's month-after rule for a
+    joiner (employed 1 or 14 Sep 2026 -> start 1 Oct 2026), so a start on the
+    1st counts from that month and a later day from the next month."""
+    if row is None or is_branch_manager_title(getattr(row, "staff_role", "")):
+        return None
+    from .workbook_cards import counted_from
+
+    first = counted_from(getattr(row, "start_date", None))
+    if first is None or first <= datetime.date(first.year, 1, 1):
+        return None
+    return first
+
+
 def allocated_customers(sales_code):
     """How many customers are allocated to this sales code → int.
 
@@ -3624,7 +3650,11 @@ def resolve_person(sales_code):
                 branch=row.staff_branch or row.staff_unit or "",
                 team_leader=team_leader_of(row),
                 roster="the branch DMC roster", dmc_row=row,
-                started=started_in_role(code))
+                # The role history (seeded from the desk's List) first; else
+                # the roster's own start_date, so a move, promotion or new
+                # role prorates without anybody typing it (15 Dec 2026).
+                started=(None if role == "bbm" else
+                         started_in_role(code) or roster_started(row)))
 
     # 2. the role history - the roster the workbook's own List sheet fills
     #
