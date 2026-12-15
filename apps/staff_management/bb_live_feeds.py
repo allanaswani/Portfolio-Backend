@@ -943,6 +943,30 @@ def why_not_live(sheet, block=0):
             f"branches for {when:%b %Y}, {PASS_SHARE:.0%} needed")
 
 
+def live_feeds():
+    """What a branch card reads live: every proven line, and - for a line the
+    proof did not pass - its closest definition, marked ``unproven`` (asked
+    15 Dec 2026: the branch cards read live as the others do; Number and
+    Value of Property, Other Bancassurance and Active & Transacting had kept
+    the desk's September figure)."""
+    from .workbook_cards import saved
+
+    out = dict(proven())
+    for key, best in (saved(TRIED_KIND) or {}).items():
+        if key in out or key not in DEFINITIONS:
+            continue
+        for label, kind, options in DEFINITIONS[key]:
+            if label == best.get("label"):
+                feed = dict(options, sheet=key.split("#")[0], kind=kind, label=label,
+                            match=best.get("match"), median=best.get("median"),
+                            month=best.get("month"), unproven=True)
+                if "#" in key:
+                    feed["block"] = int(key.split("#")[1])
+                out[key] = feed
+                break
+    return out
+
+
 def proven():
     """Lines that met the test. A result stored when the median alone could pass
     stops counting here, without waiting for the proof to be run again."""

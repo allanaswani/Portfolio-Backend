@@ -4680,8 +4680,9 @@ def _live_card(sales_code, engine_card, as_at):
     elif spec.book == BRANCH_BUSINESS:
         from . import bb_live_feeds
 
-        # sheet → {block: feed}: one sheet can hold several proven tables.
-        for k, v in bb_live_feeds.proven().items():
+        # sheet → {block: feed}: one sheet can hold several tables. Proven
+        # ones, and the closest definition of the rest (live_feeds).
+        for k, v in bb_live_feeds.live_feeds().items():
             feeds_live.setdefault(_key(k.split("#")[0]), {})[
                 int(v.get("block") or 0)] = v
         reader = lambda feed: bb_live_feeds.live_value(  # noqa: E731
@@ -4708,6 +4709,8 @@ def _live_card(sales_code, engine_card, as_at):
     # The back office finds some people by name; what was written, to check.
     person = holder.name if spec.book == BACK_OFFICE else None
     written = {}
+    # Branch lines read on a definition the proof did not pass: row -> feed.
+    bb_unproven = {}
     # Every line starts from the desk's latest year-to-date figure; a live
     # one then writes over it. All three books.
     import copy
@@ -5220,6 +5223,8 @@ def _live_card(sales_code, engine_card, as_at):
                                  float(value), block, person):
                     live_rows.add(wl["row"])
                     written[wl["row"]] = float(value)
+                    if feed.get("unproven"):
+                        bb_unproven[wl["row"]] = feed
                     if feed.get("kind") in ("finance_pbt", "finance_loss"):
                         from . import branch_accounts
 
@@ -5690,6 +5695,14 @@ def _live_card(sales_code, engine_card, as_at):
                 ln["as_at"] = found[wl["row"]]["as_at"]
             else:
                 ln["as_at"] = f"live, as at {as_at:%d %b %Y}"
+                if wl["row"] in bb_unproven:
+                    f_ = bb_unproven[wl["row"]]
+                    when = (datetime.date(*map(int, f_["month"].split("-")), 1)
+                            .strftime("%b %Y") if f_.get("month") else "")
+                    ln["as_at"] += (
+                        f" - warehouse figure ({f_.get('label')}); it matched "
+                        f"{(f_.get('match') or 0):.0%} of branches against the "
+                        f"desk for {when}")
                 if spec.book == SALES:
                     note = sales_live_feeds.note(sales_proven, wl)
                     if note:
