@@ -2568,6 +2568,67 @@ def roster_holder(code, engine_card, as_at):
     return holder, book, actuals
 
 
+def _still_employed(pf):
+    """Is this PF on HR's employee_table and not exited? → True/False, or
+    None when it cannot be told (no PF, no row, table unreadable)."""
+    from django.db import connection, transaction
+
+    text = str(pf or "").strip()
+    if text.endswith(".0"):
+        text = text[:-2]
+    if not text.isdigit():
+        return None
+    try:
+        with transaction.atomic(), connection.cursor() as cur:
+            cur.execute("SELECT COALESCE(exit, 0) FROM employee_table "
+                        "WHERE staff_id::text = %s OR staff_id::text = %s",
+                        [text, f"{text}.0"])
+            flags = [r[0] for r in cur.fetchall()]
+    except Exception:  # noqa: BLE001
+        return None
+    if not flags:
+        return None
+    return any(int(f or 0) == 0 for f in flags)
+
+
+def bbm_successor(code, as_at=None):
+    """A branch manager on the branch DMC roster whom the branch-manager List
+    does not carry yet → (the List holder for the same branch, name, branch),
+    or None.
+
+    Monica Kamau (MK4474), BBM Naivasha from 1 Sep 2026, had no card: the
+    branch-manager card is the List's, and the List still names the branch's
+    earlier manager. The branch manager's card is the BRANCH's figures and
+    targets, which do not move with the person (never prorated), so she is
+    scored on that branch's card. Only somebody HR shows as still employed:
+    in November the roster's branch table gave Dennis Geni, who left on
+    10 March 2026, the Naivasha card - so anybody HR records as exited is
+    refused."""
+    from .live_scorecard import is_branch_manager_title
+
+    code = str(code or "").strip().replace(" ", "").upper()
+    found = roster_roles().get(code)
+    if not found or not is_branch_manager_title(found[1]):
+        return None
+    name, _role, branch, pf, _active = found
+    # Refused only when HR records the exit: a September joiner may not be on
+    # HR's table yet, and an exited manager (Dennis Geni) is on it, exit 1.
+    if _still_employed(pf) is False:
+        return None
+    year = (as_at or datetime.date.today()).year
+    book = saved(SPECS[BRANCH_BUSINESS].files[0], year)
+    if book is None:
+        return None
+    listed = holders(book)
+    if any(h.sales_code == code for h in listed):
+        return None
+    same = [h for h in listed
+            if h.sales_code and _branch_key(h.branch) == _branch_key(branch)]
+    if len(same) != 1:
+        return None
+    return same[0], (name or "").strip(), branch
+
+
 def roster_roles():
     """sales code -> (name, role, branch, pf, active) off
     branch_employee_dmc_data, the active row first - the roster the platform's
@@ -4474,6 +4535,28 @@ def _live_card(sales_code, engine_card, as_at):
             holder, book, actuals = found
             spec = SPECS[BACK_OFFICE]
             _ADD_ROW.row = holder.template_row
+    if holder is None and latest is None:
+        # A branch manager the branch-manager List does not carry yet: the
+        # branch's card, under their own name and code (bbm_successor).
+        succ = bbm_successor(code, as_at)
+        if succ is not None:
+            listed, name, branch = succ
+            card = _live_card(listed.sales_code, engine_card, as_at)
+            if card and card.get("has_card"):
+                card = dict(card)
+                staff = dict(card.get("staff") or {})
+                staff.update({"sales_code": code.upper(), "name": name or staff.get("name"),
+                              "roster": "the branch DMC roster (BBM)", "started": None})
+                card["staff"] = staff
+                card["sales_code"] = code.upper()
+                card["coverage_note"] = (
+                    f"{name or code.upper()} is the branch manager for "
+                    f"{_branch_name(branch)} on the branch DMC roster; the "
+                    f"branch-manager List still names {listed.name} "
+                    f"({listed.sales_code}), so this is that branch's card. "
+                    f"Branch managers' targets are not prorated. "
+                    + str(card.get("coverage_note") or "")).strip()
+                return card
     if holder is None or book is None or actuals is None:
         return None
 
