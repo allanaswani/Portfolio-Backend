@@ -62,6 +62,14 @@ untouched copy of 12 anywhere. Instead NEW is left exactly as it is through the
 window: it is the way back (phase 2, rollback). It is rebuilt afterwards with a
 base backup - hours, but no downtime.
 
+**NEW's role (16 Dec 2026).** NEW's app tier is the QA test environment, not
+used by staff; only its streaming copy of the database matters. Streaming is
+physical replication, which needs the same major version on both ends, so
+NEW's 12 cannot follow OLD's 15: replication stops at phase 2's "stop 12" and
+resumes when phase 4 finishes. Phase 4 can start the same night, as soon as
+phase 3 has passed, to keep that gap short - at the cost of losing NEW's
+untouched 12 as the way back for anything found the next day.
+
 **Why `--link`.** It hard-links the existing data files instead of copying
 480+ GB. Its run time grows with the number of tables and functions, not with
 the gigabytes. The new directory is on the same filesystem (`/data`).
@@ -135,7 +143,8 @@ report are down for its length. Run under `screen`.
 
 ### Stop every client
 
-**[NEW]** the app tier there uses OLD's database:
+**[NEW]** the QA app there uses OLD's database (stopped so the zero-clients
+check below is clean; no staff use it):
 ```bash
 docker stop hf-backend
 ```
@@ -220,8 +229,9 @@ the next ETL run's log.
 
 ## Phase 4 — rebuild the standby on 15 (no downtime)
 
-Until this finishes **there is no standby**. Start it the morning after phase 3
-has passed. `pg_upgrade` does not carry replication slots, so the slot is made
+Until this finishes **there is no standby and no streaming**. Start it as soon
+as phase 3 has passed - the same night if the streaming gap matters more than
+keeping 12 on NEW as the way back. `pg_upgrade` does not carry replication slots, so the slot is made
 again.
 
 **[OLD]**
