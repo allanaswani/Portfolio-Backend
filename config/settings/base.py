@@ -60,6 +60,7 @@ LOCAL_APPS = [
     "apps.referrals",
     "apps.observability",
     "apps.large_cash",
+    "apps.credit_alm",
     "apps.service_desk",
     "apps.design_briefs",
     "apps.finance",

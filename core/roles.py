@@ -152,6 +152,10 @@ NEW_ROLES = (
     # KES 500,000 and above. Administrators see it; anybody else only once an
     # administrator puts them in this group (apps/large_cash/views.py).
     "large_cash_viewer",
+    # Credit / ALM analytics (Dec 2026): deposit behaviour, portfolio vintage
+    # and the restructured-loans vintage (apps/credit_alm). Administrators
+    # see it; anybody else once an administrator puts them in this group.
+    "credit_alm",
 )
 
 NEW_ROLE_DESCRIPTIONS = {
@@ -159,7 +163,10 @@ NEW_ROLE_DESCRIPTIONS = {
     "admin_viewer": "Administration, read-only: sees every Administration screen, cannot change anything.",
     "large_cash_viewer": "Large Cash Transactions — sees the daily dashboard of cash "
                          "deposits and withdrawals of KES 500,000 and above.",
-    "exco_initiatives": "EXCO initiatives — regular user.",
+    "credit_alm": "Credit / ALM analytics — deposit behaviour (core, behavioural maturity, "
+                  "TD rollover and run-off), portfolio vintage and restructured-loans vintage; "
+                  "uploads Credit's restructured listing and enters market rates.",
+    "exco_initiatives":"EXCO initiatives — regular user.",
     "exco_initiatives_admin": "EXCO initiatives — administrator.",
     "hfdi_officer": "HFDI module — officer (read-only dashboard).",
     "mortgage_officer": "Mortgage module — front-line officer.",
@@ -264,6 +271,8 @@ ROLE_TO_TIER = {
     "admin_viewer": ROLE_OFFICER,
     # Gated on the group NAME, not the tier - this only decides the badge.
     "large_cash_viewer": ROLE_OFFICER,
+    # Gated on the group NAME, not the tier - this only decides the badge.
+    "credit_alm": ROLE_OFFICER,
 }
 
 # Backward-compatible alias (older imports referenced this name).
