@@ -252,6 +252,37 @@ class AutoRefreshTests(TestCase):
         self.assertIn("lake down", run.error)
 
 
+class RestructureSourcesTests(TestCase):
+
+    def test_matches_by_account_and_by_customer(self):
+        import tempfile
+        from django.core.management import call_command
+        from .management.commands import restructure_sources as rs
+
+        self.assertEqual(rs.digits("0040012345"), "40012345")
+        self.assertEqual(rs.digits(40012345.0), "40012345")
+        steps = [("DCR Processing  Restructure for approval", 3, 3)]
+        trail = [("A1", "555", "0000123", "VUNA", dt.datetime(2024, 3, 10), "STORED"),   # account match
+                 ("A2", "777", "", "UPL", dt.datetime(2025, 6, 1), "STORED"),            # customer match
+                 ("A3", "999", "888", "UPL", dt.datetime(2025, 1, 5), "CANCEL")]          # not listed
+        cur = mock.MagicMock()
+        cur.__enter__.return_value = cur
+        cur.fetchall.side_effect = [steps, trail]
+        data = listing_csv([HEADER, {0: "123", 1: "Mar 2024"}, {0: "456", 1: "Jun 2025"}, {0: "789", 1: "Jan 2023"}])
+        with tempfile.NamedTemporaryFile(suffix=".csv", delete=False) as fh:
+            fh.write(data)
+        out = io.StringIO()
+        with mock.patch.object(rs.connection, "cursor", return_value=cur), \
+                mock.patch.object(lake, "fetch", return_value=pd.DataFrame(
+                    {"account": ["123", "456", "789"], "cust_id": [1, 777, 2]})):
+            call_command("restructure_sources", file=fh.name, stdout=out)
+        text = out.getvalue()
+        self.assertIn("by loan account: 1 of 3", text)
+        self.assertIn("by customer:     1 of 3", text)
+        self.assertIn("either:          2 of 3", text)
+        self.assertIn("NOT matched to the listing: 1", text)
+
+
 RESULT = {"meta": {"latest_month_end": "2026-11-30"}, "summary": [["History", "61 month-ends"]],
           "observations": ["CASA grew."], "charts": {"casa": []},
           "sheets": [sheets.table("small", "Small", "h", ["A"], [[1]], ["int"]),
