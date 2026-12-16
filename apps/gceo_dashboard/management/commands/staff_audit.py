@@ -13,7 +13,7 @@ from django.core.management.base import BaseCommand
 from django.db import connection
 
 from apps.gceo_dashboard.staff_scope import (
-    CURRENT_STAFF_SQL, LEFT_SQL, PERSON_KEY_SQL, SERVICE_YEARS_SQL,
+    CURRENT_STAFF_SQL, PERSON_KEY_SQL, SERVICE_YEARS_SQL, current_staff_sql,
 )
 
 
@@ -22,6 +22,9 @@ class Command(BaseCommand):
 
     def handle(self, *a, **o):
         w = self.stdout.write
+        # HR's rule, as All Employees and the slide use it (exit markers if
+        # HR's rule cannot be read).
+        current = current_staff_sql()
         with connection.cursor() as cur:
             def one(sql):
                 cur.execute(sql)
@@ -58,9 +61,14 @@ class Command(BaseCommand):
                  "SELECT count(*) FROM employee_table WHERE exit = 0"),
                 ("both markers, DISTINCT staff_id  (my first fix, still short)",
                  f"SELECT count(DISTINCT staff_id) FROM employee_table WHERE {CURRENT_STAFF_SQL}"),
-                ("both markers, people             (what they all use now)",
+                ("both markers, people             (until 16 Dec 2026)",
                  f"SELECT count(DISTINCT {PERSON_KEY_SQL}) FROM employee_table "
                  f"WHERE {CURRENT_STAFF_SQL}"),
+                ("HR's rule, rows                  (All Employees' Active)",
+                 f"SELECT count(*) FROM employee_table WHERE {current}"),
+                ("HR's rule, people                (what the slide uses now)",
+                 f"SELECT count(DISTINCT {PERSON_KEY_SQL}) FROM employee_table "
+                 f"WHERE {current}"),
             ]
             for label, sql in defs:
                 w(f"  {label:<52}{one(sql):>8}")
@@ -94,7 +102,7 @@ class Command(BaseCommand):
                     count(DISTINCT COALESCE(NULLIF(BTRIM(staff_id::text), ''), 'row:' || id::text)) FILTER (WHERE new = 1
                         AND date_trunc('year', date_of_employment) = date_trunc('year', now()))
                 FROM employee_table
-                WHERE {CURRENT_STAFF_SQL}
+                WHERE {current}
             """)
             sy_null, sy_zero, sy_frac, doe_null, new_any, new_year = cur.fetchone()
             w(f"  service_years IS NULL                       {sy_null:>8}")
@@ -116,7 +124,7 @@ class Command(BaseCommand):
                            {SERVICE_YEARS_SQL} AS computed,
                            {PERSON_KEY_SQL} AS person
                     FROM employee_table
-                    WHERE {CURRENT_STAFF_SQL}
+                    WHERE {current}
                 ),
                 banded AS (
                     SELECT person,
@@ -165,7 +173,7 @@ class Command(BaseCommand):
             cur.execute(f"""
                 SELECT COALESCE(NULLIF(BTRIM(department), ''), '(blank)'),
                        count(DISTINCT COALESCE(NULLIF(BTRIM(staff_id::text), ''), 'row:' || id::text))
-                FROM employee_table WHERE {CURRENT_STAFF_SQL}
+                FROM employee_table WHERE {current}
                 GROUP BY 1 ORDER BY 2 DESC
             """)
             dept = cur.fetchall()

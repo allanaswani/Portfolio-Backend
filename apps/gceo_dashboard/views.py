@@ -29,8 +29,8 @@ from apps.portfolio.rm_rollup import fetch_rm_rollup
 from . import gceo_legacy as gl
 from core.departments import roll_up
 from .staff_scope import (
-    CURRENT_STAFF_SQL, LEFT_SQL, PERSON_KEY_SQL, SERVICE_YEARS_SQL,
-    current_staff, people_count,
+    LEFT_SQL, PERSON_KEY_SQL, SERVICE_YEARS_SQL,
+    current_staff, current_staff_sql, people_count,
 )
 from .serializers import (
     CeoDepositMovementMonthlySerializer, CustomersSerializer, CeoChannelReportSerializer,
@@ -705,10 +705,11 @@ class StaffInformationView(APIView):
     permission_classes = [CeoAccess]
 
     def get(self, request):
+        current = current_staff_sql()
         with connection.cursor() as cur:
             cur.execute(f"""
                 SELECT
-                    count(distinct {PERSON_KEY_SQL}) FILTER (WHERE {CURRENT_STAFF_SQL}) AS total_staff,
+                    count(distinct {PERSON_KEY_SQL}) FILTER (WHERE {current}) AS total_staff,
                     count(distinct {PERSON_KEY_SQL}) FILTER (WHERE new = 1 AND date_trunc('year', date_of_employment) = date_trunc('year', now())) AS new_hires,
                     count(distinct {PERSON_KEY_SQL}) FILTER (WHERE promotion = 1 AND date_trunc('year', promotion_date) = date_trunc('year', now())) AS new_promotion,
                     count(distinct {PERSON_KEY_SQL}) FILTER (WHERE {LEFT_SQL} AND date_trunc('year', staff_exit_date) = date_trunc('year', now())) AS total_exit
@@ -1062,12 +1063,13 @@ class StaffYearsServiceView(APIView):
     permission_classes = [CeoAccess]
 
     def get(self, request):
+        current = current_staff_sql()
         with connection.cursor() as cur:
             cur.execute(f"""
                 WITH staff AS (
                     SELECT {PERSON_KEY_SQL} AS person,
                            {SERVICE_YEARS_SQL} AS svc,
-                           ({CURRENT_STAFF_SQL}) AS is_current,
+                           ({current}) AS is_current,
                            {LEFT_SQL} AS has_left,
                            new, promotion
                     FROM employee_table
@@ -1181,9 +1183,9 @@ class StaffServiceTypeView(APIView):
 
     def get(self, request):
         data = (
-            EmployeeTable.objects.exclude(exit=1)
+            current_staff(EmployeeTable.objects.all())
             .values("service_code")
-            .annotate(count=Count("id"))
+            .annotate(count=people_count())
             .order_by("-count")
         )
         return Response(list(data))

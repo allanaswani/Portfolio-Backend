@@ -33,14 +33,67 @@ from django.db.models.functions import Cast, Coalesce, Trim
 LEFT = Q(exit=1) | Q(staff_exit_date__isnull=False)
 
 
+def hr_current_ids():
+    """employee_table ids of the people HR counts as employed today -> set, or
+    None when HR's rule cannot be read (the exit markers then decide).
+
+    The same rule, row for row, as Administration -> All Employees (backend
+    416ba26, 8 Dec 2026): apps.hfdi.roster - an exit date means exited unless
+    a later Employee Listing still has the person, otherwise HR's latest
+    Employee Listing decides - and where HR has no answer for a row (no
+    numeric staff number, or a PF HR never had) the row's own exit flag.
+
+    The exit markers alone kept leavers: the flag is only set by an "exits"
+    sheet and HR's listing has none, so the CEO slide counted 913 while All
+    Employees, on HR's listing, counted fewer (16 Dec 2026: "the employees
+    data on ceo dashboard we did not fix it").
+    """
+    from django.core.cache import cache
+    from django.db import connection
+
+    # Five charts on one slide ask at once; HR's listing changes on upload.
+    cached = cache.get("gceo:hr_current_ids")
+    if cached is not None:
+        return set(cached)
+    try:
+        from apps.hfdi.roster import Roster
+
+        hr = Roster()
+        with connection.cursor() as cur:
+            cur.execute("SELECT id, staff_id, exit, staff_exit_date FROM employee_table")
+            rows = cur.fetchall()
+    except Exception:  # noqa: BLE001 - fall back to the exit markers
+        return None
+    ids = set()
+    for pk, pf, gone, when in rows:
+        text = str(pf if pf is not None else "").strip()
+        state = hr.status(int(text), when)[0] if text.isdigit() else None
+        if state is True or (state is None and str(gone if gone is not None else 0).strip() not in ("1", "1.0")):
+            ids.add(pk)
+    cache.set("gceo:hr_current_ids", sorted(ids), 600)
+    return ids
+
+
 def current_staff(qs):
     """Restrict an EmployeeTable queryset to people still employed."""
-    return qs.exclude(LEFT)
+    ids = hr_current_ids()
+    return qs.exclude(LEFT) if ids is None else qs.filter(id__in=ids)
 
 
-# The same rule in SQL, for the views that are raw. Written as a WHERE fragment
-# so the caller keeps control of the rest of the statement.
+# The exit-marker rule in SQL: the fallback when HR's rule cannot be read.
 CURRENT_STAFF_SQL = "COALESCE(exit, 0) <> 1 AND staff_exit_date IS NULL"
+
+
+def current_staff_sql():
+    """The current-staff WHERE fragment for the raw views: HR's rule as an id
+    list (integers only, so nothing is interpolated from data), else the
+    exit markers."""
+    ids = hr_current_ids()
+    if ids is None:
+        return CURRENT_STAFF_SQL
+    if not ids:
+        return "FALSE"
+    return "id IN ({})".format(", ".join(str(int(i)) for i in sorted(ids)))
 
 # Leavers, for the tiles that count departures rather than headcount.
 LEFT_SQL = "(exit = 1 OR staff_exit_date IS NOT NULL)"
