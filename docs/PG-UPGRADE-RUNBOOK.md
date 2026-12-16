@@ -40,8 +40,11 @@ Settings carried over are in `deploy/host/pg15/old-host.conf` (OLD's values)
 and `deploy/host/pg15/new-host.conf` (where NEW's differ). `pg_hba.conf` is
 copied file for file on each host; nothing about who may log in changes.
 
-Quiet cron window on OLD: 20:30–23:30 (only the every-few-minutes jobs run;
-crond is stopped for the window anyway).
+Quiet cron window on OLD: 20:30–23:30 **by OLD's own clock** (only the
+every-few-minutes jobs run; crond is stopped for the window anyway). OLD's OS
+clock is UTC+05:45 (the survey's `date` printed `+0545`; initdb picked
+Asia/Kathmandu), and cron runs on it - so that is 17:45–20:45 Nairobi time.
+Confirm with `timedatectl` on OLD before announcing a time.
 
 ## The shape of it
 
@@ -103,6 +106,12 @@ cp /data/db_data/pgsql/12/data/data/pg_hba.conf /data/db_data/pgsql/15/data/data
 ```
 ```bash
 cat deploy/host/pg15/old-host.conf >> /data/db_data/pgsql/15/data/data/postgresql.conf
+```
+Prove it took (reads the config, does not start a server). Expect `300`,
+`Africa/Nairobi`, `md5`, `128MB` - initdb's own defaults are 100,
+Asia/Kathmandu (OLD's OS clock), scram-sha-256, 128MB:
+```bash
+for p in max_connections timezone password_encryption shared_buffers; do sudo -u postgres /usr/pgsql-15/bin/postgres -D /data/db_data/pgsql/15/data/data -C $p; done
 ```
 
 **[OLD]** Point the 15 service at `/data` (a drop-in, so package updates keep it):
