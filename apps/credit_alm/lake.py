@@ -51,16 +51,27 @@ def compute(kind, params, listing=None, fetch_fn=None):
     from .sheets import clean
 
     f = fetch_fn or fetch
+    profits = params.get("source", "profits") == "profits"
+    codes = tuple(params.get("codes") or vintage.DEFAULT_PROFITS_CODES)
     if kind == AlmRun.DEPOSITS:
         return clean(deposits.run(f, months=int(params.get("months") or 60), rates=deposits.saved_rates()))
     if kind == AlmRun.PORTFOLIO:
-        accounts = vintage.listing_accounts(listing) if listing else []
+        if profits:
+            accounts = sorted(set(vintage.profits_events(f, codes).events["account"].astype(str)))
+        else:
+            accounts = vintage.listing_accounts(listing) if listing else []
         return clean(portfolio.run(f, restructured_accounts=accounts))
     if kind == AlmRun.RESTRUCTURED:
-        if listing is None:
-            raise RuntimeError("No restructured listing has been uploaded yet.")
-        return clean(vintage.run(f, listing))
+        return clean(vintage.run(f, listing, codes=codes if profits else None))
     raise ValueError(kind)
+
+
+def source_params():
+    """The restructure setting a run records: {"source", "codes"}."""
+    from .models import RestructureSource
+
+    source, codes = RestructureSource.current()
+    return {"source": source, "codes": list(codes)}
 
 
 def _expire_stale(kind):
@@ -96,8 +107,11 @@ def start(kind, requested_by="", params=None, synchronous=False):
         return current
     listing = RestructureListing.objects.order_by("-uploaded_at").first() \
         if kind in (AlmRun.RESTRUCTURED, AlmRun.PORTFOLIO) else None
+    params = dict(params or {})
+    if kind in (AlmRun.RESTRUCTURED, AlmRun.PORTFOLIO):
+        params.update(source_params())
     run = AlmRun.objects.create(kind=kind, requested_by=requested_by[:150],
-                                params=params or {}, listing=listing)
+                                params=params, listing=listing)
 
     def work():
         try:
@@ -135,16 +149,22 @@ def auto_refresh(requested_by="auto-refresh"):
         return None
     now = timezone.now()
     listing = RestructureListing.objects.order_by("-uploaded_at").first()
+    setting = source_params()
     for kind in (AlmRun.DEPOSITS, AlmRun.PORTFOLIO, AlmRun.RESTRUCTURED):
-        if kind == AlmRun.RESTRUCTURED and listing is None:
+        if kind == AlmRun.RESTRUCTURED and setting["source"] == "listing" and listing is None:
             continue
         last = AlmRun.objects.filter(kind=kind).order_by("-started_at").first()
         if last and last.status == AlmRun.FAILED and now - last.started_at < RETRY_FAILED_AFTER:
             continue
         good = AlmRun.objects.filter(kind=kind, status=AlmRun.DONE).order_by("-started_at").first()
         stale = good is None or now - good.started_at > AUTO_REFRESH_AFTER
-        if kind == AlmRun.RESTRUCTURED and good is not None and good.listing_id != listing.pk:
-            stale = True
+        if kind == AlmRun.RESTRUCTURED and good is not None:
+            ran = {"source": good.params.get("source", "listing"),
+                   "codes": list(good.params.get("codes") or [])}
+            if setting["source"] == "listing":
+                stale = stale or ran["source"] != "listing" or (listing is not None and good.listing_id != listing.pk)
+            else:
+                stale = stale or ran != setting or (listing is not None and good.listing_id != listing.pk)
         if stale:
             start(kind, requested_by=requested_by)
             return kind

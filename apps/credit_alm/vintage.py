@@ -223,6 +223,143 @@ class ListingData:
     skipped: pd.DataFrame
     file_name: str = ""
     uploaded_at: str = ""
+    #: "listing" (Credit's sheet) or "profits" (postings in the core banking system)
+    source: str = "listing"
+    codes: tuple = ()
+
+
+# ---------- restructures from Profits ----------
+#: Profits justification codes on loan transactions (gold_db.justific). The
+#: first four are named as restructure postings in Profits itself; 44122 is
+#: arrears capitalisation, which Credit's listing records as a restructure type
+#: ("CAPITALIZATION OF ARREARS"). Credit/ALM choose the set on the page.
+PROFITS_CODES = {
+    99100: "Loan restructure - arrears credit",
+    99101: "Loan restructure - principal debit",
+    99907: "Loan drawdown - restructure",
+    99910: "Expired loan closed - restructure",
+    44122: "Arrears capitalisation",
+}
+DEFAULT_PROFITS_CODES = (99100, 99101, 99907, 99910, 44122)
+
+# One event per loan account per calendar month with a chosen posting that was
+# not reversed - Credit's own convention: its listing holds one row per account
+# per month and lists the same account again a month later as a new event.
+PROFITS_EVENTS_SQL = """
+WITH p AS (
+    SELECT cast(acc_unit AS integer) AS u, cast(acc_type AS integer) AS t, cast(acc_sn AS bigint) AS s,
+           last_day_of_month(trx_date) AS restructure_month,
+           array_join(array_sort(array_agg(DISTINCT cast(cast(justification_code AS integer) AS varchar))), ',')
+               AS codes,
+           COUNT(*) AS postings,
+           SUM(trx_amn) AS amount
+    FROM delta.gold_db.loan_account_extra
+    WHERE partition_year >= {y0}
+      AND justification_code IN ({codes})
+      AND reversed_flg = '0'
+      AND trx_date >= DATE '{since}'
+    GROUP BY 1, 2, 3, 4
+),
+k AS (
+    SELECT cast(fk_unitcode AS integer) AS u, cast(acc_type AS integer) AS t, cast(acc_sn AS bigint) AS s,
+           max_by(regexp_replace(TRIM(account_number), '^0+', ''), eom_date) AS account,
+           max_by(TRIM(product_desc), eom_date) AS product
+    FROM delta.gold_db.eom_loans
+    WHERE partition_year >= {y0}
+    GROUP BY 1, 2, 3
+)
+SELECT k.account, p.restructure_month, p.codes, p.postings, p.amount, k.product, p.u, p.t, p.s
+FROM p LEFT JOIN k ON k.u = p.u AND k.t = p.t AND k.s = p.s
+"""
+
+
+def clean_codes(codes):
+    """-> sorted tuple of known Profits codes; ValueError when none."""
+    out = sorted({int(c) for c in (codes or ()) if str(c).strip().lstrip("-").isdigit() and int(c) in PROFITS_CODES})
+    if not out:
+        raise ValueError("Choose at least one of the Profits codes: {}.".format(
+            ", ".join(str(c) for c in PROFITS_CODES)))
+    return tuple(out)
+
+
+def profits_type(codes_text):
+    """'44122,99100' -> 'Arrears capitalisation & Loan restructure'."""
+    have = {int(c) for c in str(codes_text or "").split(",") if c.strip().isdigit()}
+    parts = []
+    if have & {99100, 99101}:
+        parts.append("Loan restructure")
+    if have & {99907, 99910}:
+        parts.append("Rebooked as a new loan")
+    if 44122 in have:
+        parts.append("Arrears capitalisation")
+    return " & ".join(parts) if parts else "Other"
+
+
+def profits_events(fetch, codes=DEFAULT_PROFITS_CODES):
+    """Restructure events read from Profits postings -> ListingData."""
+    codes = clean_codes(codes)
+    raw = _lower(fetch(PROFITS_EVENTS_SQL.format(
+        y0=FIRST_USABLE_MONTH.year, codes=", ".join(str(c) for c in codes),
+        since=FIRST_USABLE_MONTH.replace(day=1).isoformat())))
+    skipped = []
+    events = []
+    for i, r in enumerate(raw.to_dict("records"), start=1):
+        month = pd.to_datetime(r["restructure_month"]).date()
+        if r.get("account") in (None, "") or (not isinstance(r["account"], str) and pd.isnull(r["account"])):
+            skipped.append({"Row": i, "ACCT NO.": "{}-{}-{}".format(r["u"], r["t"], r["s"]),
+                            "Period": month.isoformat(),
+                            "Reason": "Profits key (unit-type-serial) not on the loan book at any month-end"})
+            continue
+        names = [PROFITS_CODES.get(int(c), c) for c in str(r["codes"]).split(",") if c.strip().isdigit()]
+        events.append({
+            "row": i, "account": str(r["account"]), "restructure_month": month, "account_name": "",
+            "months_extended": float("nan"), "amount_listed": pd.to_numeric(r["amount"], errors="coerce"),
+            "product_listed": str(r.get("product") or "").strip(), "grade_listed": float("nan"),
+            "classification_listed": "", "reason": "",
+            "what_changed": "{} ({})".format(" + ".join(names), r["codes"]),
+            "restructure_type": profits_type(r["codes"]), "profits_codes": str(r["codes"]),
+            "postings": int(r["postings"] or 0),
+        })
+    ev = pd.DataFrame(events)
+    sk = pd.DataFrame(skipped, columns=["Row", "ACCT NO.", "Period", "Reason"])
+    if ev.empty:
+        raise ValueError("Profits has no postings with codes {} since {}.".format(
+            ", ".join(str(c) for c in codes), FIRST_USABLE_MONTH.strftime("%b %Y")))
+    ev = ev.drop_duplicates(["account", "restructure_month"]).sort_values(
+        ["account", "restructure_month"]).reset_index(drop=True)
+    ev["event_no"] = ev.groupby("account").cumcount() + 1
+    ev["times_listed"] = ev.groupby("account")["account"].transform("count")
+    return ListingData(events=ev, skipped=sk, file_name="Profits postings, codes " + ", ".join(
+        str(c) for c in codes), source="profits", codes=codes)
+
+
+def months_apart(a, b):
+    return abs((a.year - b.year) * 12 + a.month - b.month)
+
+
+def against_listing(ev, listing_ev, window=1):
+    """Profits events vs Credit's listing, by year: how many of each the other
+    holds - same account, restructure months at most ``window`` apart."""
+    by_acc = {}
+    for a, m in zip(listing_ev["account"].astype(str), listing_ev["restructure_month"]):
+        by_acc.setdefault(a, []).append(m)
+    p_acc = {}
+    for a, m in zip(ev["account"].astype(str), ev["restructure_month"]):
+        p_acc.setdefault(a, []).append(m)
+    in_listing = [any(months_apart(m, x) <= window for x in by_acc.get(a, ()))
+                  for a, m in zip(ev["account"].astype(str), ev["restructure_month"])]
+    in_profits = [any(months_apart(m, x) <= window for x in p_acc.get(a, ()))
+                  for a, m in zip(listing_ev["account"].astype(str), listing_ev["restructure_month"])]
+    years = sorted({m.year for m in ev["restructure_month"]} | {m.year for m in listing_ev["restructure_month"]})
+    rows = []
+    for y in years + ["All"]:
+        pe = [f for f, m in zip(in_listing, ev["restructure_month"]) if y == "All" or m.year == y]
+        le = [f for f, m in zip(in_profits, listing_ev["restructure_month"]) if y == "All" or m.year == y]
+        rows.append({"Year": str(y), "Profits events": len(pe), "Also in Credit's listing": int(sum(pe)),
+                     "Not in the listing": len(pe) - int(sum(pe)), "Listing events": len(le),
+                     "Also in Profits": int(sum(le)), "Not in Profits": len(le) - int(sum(le)),
+                     "Share of listing found in Profits": (sum(le) / len(le)) if le else None})
+    return in_listing, pd.DataFrame(rows)
 
 
 def events_to_json(ev):
@@ -691,11 +828,21 @@ def headline(s, skipped, ends, cmp_all, listing):
             return None, 0
         return float(seen[col].isin(["Normal", "Watch"]).sum()) / len(seen), int(len(seen))
 
-    rows = [
-        ("Listing", "{} (uploaded {})".format(listing.file_name, listing.uploaded_at or "-")),
-        ("Restructure events in the listing",
-         len(s) + len(skipped[skipped["Reason"] != "account is not a number"])),
-        ("Events used (numeric account, readable period, not a repeat line)", len(s)),
+    if listing.source == "profits":
+        rows = [
+            ("Restructures from", "Profits postings (gold_db.loan_account_extra), not reversed: " + "; ".join(
+                "{} {}".format(c, PROFITS_CODES.get(c, "")) for c in listing.codes)),
+            ("Restructure events (loan account x month with a posting)", len(s) + len(skipped)),
+            ("Events used (account on the loan book)", len(s)),
+        ]
+    else:
+        rows = [
+            ("Listing", "{} (uploaded {})".format(listing.file_name, listing.uploaded_at or "-")),
+            ("Restructure events in the listing",
+             len(s) + len(skipped[skipped["Reason"] != "account is not a number"])),
+            ("Events used (numeric account, readable period, not a repeat line)", len(s)),
+        ]
+    rows += [
         ("Events found in the warehouse", int(s["matched"].sum())),
         ("Accounts", int(s["account"].nunique())),
         ("Accounts restructured more than once", int((s.groupby("account").size() > 1).sum())),
@@ -755,8 +902,16 @@ def kpis(s, cmp_all):
     return out
 
 
-def observations(s, cmp_year, cmp_all, by_type, cure_type, cure12):
+def observations(s, cmp_year, cmp_all, by_type, cure_type, cure12, source="listing", check=None):
     out = []
+    if source == "profits" and check is not None and len(check):
+        a = check[check["Year"] == "All"].iloc[0]
+        out.append("Restructures are read from Profits postings: {:,} events. {:,} of Credit's {:,} listed "
+                   "restructures have a posting on the same account within a month ({}); {:,} Profits events are "
+                   "not in the listing.".format(
+                       int(a["Profits events"]), int(a["Also in Profits"]), int(a["Listing events"]),
+                       "n/a" if a["Share of listing found in Profits"] is None
+                       else "{:.1%}".format(a["Share of listing found in Profits"]), int(a["Not in the listing"])))
     perf = s[s["performing_at_restructure"]]
     out.append("{} restructure events: {} were Normal/Watch going in and {} were NPL or written off going in."
                .format(len(s), len(perf), int(s["npl_at_restructure"].sum())))
@@ -787,8 +942,8 @@ def observations(s, cmp_year, cmp_all, by_type, cure_type, cure12):
                                                                  lo["Restructure type"], lo["Default rate"]))
     rep = s[s["event_no"] > 1]
     if len(rep):
-        out.append("{} events are a second or later restructure of the same account in the listing.".format(
-            len(rep)))
+        out.append("{} events are a second or later restructure of the same account {}.".format(
+            len(rep), "in Profits" if source == "profits" else "in the listing"))
     return out
 
 
@@ -822,8 +977,22 @@ DEFINITIONS = [
                "restructure booked as a new account that the listing does not name counts as a book loan."),
 ]
 
+PROFITS_DEFINITIONS = [
+    ("Restructure (Profits)", "A loan account and calendar month with at least one posting, not reversed, under the "
+                              "chosen justification codes in gold_db.loan_account_extra (the loan transaction history "
+                              "from Profits). One event per account per month, as in Credit's listing."),
+    ("Codes", "; ".join("{} {}".format(c, n) for c, n in PROFITS_CODES.items())),
+    ("Account", "The Profits key (unit, type, serial) matched to eom_loans fk_unitcode / acc_type / acc_sn; the "
+                "account number of its latest month-end row."),
+    ("Restructure type", "From the codes posted that month: 99100/99101 Loan restructure, 99907/99910 Rebooked as a "
+                         "new loan, 44122 Arrears capitalisation."),
+    ("Against Credit's listing", "A listed restructure counts as found in Profits when the same account has an event "
+                                 "at most one month from the listed month."),
+]
+
 EVENT_COLUMNS = [
     ("account", "Account"), ("account_name", "Account Name"), ("restructure_month", "Restructure Month"),
+    ("profits_codes", "Profits codes"), ("in_listing", "In Credit's listing"),
     ("event_no", "Restructure No."), ("times_listed", "Times Listed"), ("product", "Product"),
     ("branch", "Branch"), ("restructure_type", "Restructure Type"), ("classification_listed", "Classification (listing)"),
     ("state_month_before", "State month before"), ("state_going_in", "State going in"),
@@ -837,10 +1006,16 @@ EVENT_COLUMNS = [
 ]
 
 
-def build(listing, ends, hist, base):
+def build(listing, ends, hist, base, credit_listing=None):
+    """``listing`` holds the events followed (Credit's sheet or Profits);
+    ``credit_listing`` (Profits runs only) is Credit's sheet to check them against."""
     from django.utils import timezone
 
     events, skipped = listing.events, listing.skipped
+    check = None
+    if listing.source == "profits" and credit_listing is not None and len(credit_listing.events):
+        flags, check = against_listing(events, credit_listing.events)
+        events = events.assign(in_listing=["Yes" if f else "No" for f in flags])
     p = panel(events, ends, hist)
     s = summarise_events(events, p, ends)
     rates = baseline_rates(base, len(ends) - 1)
@@ -872,7 +1047,7 @@ def build(listing, ends, hist, base):
             t = t.rename(columns={"Events reached month {}".format(m): "Events reached"})
             t.insert(0, "Month after restructure", m)
             cure.append(t)
-    ev_cols = [c for c, _ in EVENT_COLUMNS]
+    ev_cols = [c for c, _ in EVENT_COLUMNS if c in s.columns]
     sheets = [
         sheet("vs_book", "Restructured vs Book", "Default rate after restructure against performing book loans of "
               "the same months (events Normal/Watch going in)", cmp_year,
@@ -919,21 +1094,30 @@ def build(listing, ends, hist, base):
                   "state": "State", "grade": "Grade", "loan_status": "Loan Status", "overdue_days": "Overdue Days",
                   "balance": "Balance", "product_desc": "Product", "branch": "Branch"}),
               kinds={"Account": "text", "Account Followed": "text"}),
-        sheet("not_used", "Not used", "Listing rows not used, and why", skipped, kinds={"ACCT NO.": "text"}),
+        sheet("not_used", "Not used", ("Profits postings" if listing.source == "profits" else "Listing rows") +
+              " not used, and why", skipped, kinds={"ACCT NO.": "text"}),
         sheet("definitions", "Definitions", "How every figure is counted",
-              pd.DataFrame(DEFINITIONS, columns=["Term", "Meaning"])),
+              pd.DataFrame((PROFITS_DEFINITIONS if listing.source == "profits" else []) + DEFINITIONS,
+                           columns=["Term", "Meaning"])),
     ]
+    if check is not None:
+        sheets.insert(0, sheet("vs_listing", "Profits vs Listing", "Restructures in Profits against Credit's "
+                               "listing, by year (same account, at most one month apart)", check,
+                               kinds={"Year": "text", "Share of listing found in Profits": "pct"}))
     return {
         "meta": {"computed_at": timezone.now().isoformat(timespec="seconds"),
-                 "source": "Credit's listing {} + delta.gold_db.eom_loans month-end snapshots".format(
-                     listing.file_name),
+                 "source": ("Profits postings (codes {})".format(", ".join(str(c) for c in listing.codes))
+                            if listing.source == "profits" else "Credit's listing {}".format(listing.file_name))
+                 + " + delta.gold_db.eom_loans month-end snapshots",
+                 "restructure_source": listing.source, "codes": list(listing.codes),
                  "period": "restructures {} to {}; history to {}".format(
                      min(events["restructure_month"]).isoformat(), max(events["restructure_month"]).isoformat(),
                      ends[-1].isoformat()),
                  "latest_month_end": ends[-1].isoformat()},
         "summary": headline(s, skipped, ends, cmp_all, listing),
         "kpis": kpis(s, cmp_all),
-        "observations": observations(s, cmp_year, cmp_all, by_type, cure_type, cure12),
+        "observations": observations(s, cmp_year, cmp_all, by_type, cure_type, cure12, source=listing.source,
+                                     check=check),
         "charts": {"curve": book_curve(s, rates),
                    "by_year": [{"year": str(r["Restructured in"]), "events": r["Events"],
                                 "restructured_12": r.get("Restructured M12"), "book_12": r.get("Book M12"),
@@ -957,11 +1141,20 @@ def usable(ld):
         raise ValueError("Every event in the listing is before October 2021, and the warehouse has no loan "
                          "grades before the 30 Sep 2021 month-end.")
     return ListingData(events=ev, skipped=pd.concat([ld.skipped, extra], ignore_index=True),
-                       file_name=ld.file_name, uploaded_at=ld.uploaded_at)
+                       file_name=ld.file_name, uploaded_at=ld.uploaded_at, source=ld.source, codes=ld.codes)
 
 
-def run(fetch, listing):
-    ld = usable(listing_data(listing))
+def run(fetch, listing=None, codes=None):
+    """Follow restructures: from Profits postings when ``codes`` is given (with
+    Credit's listing, if there is one, as the check), else from the listing."""
+    if codes:
+        ld = usable(profits_events(fetch, codes))
+        credit = listing_data(listing) if listing is not None else None
+    else:
+        if listing is None:
+            raise RuntimeError("No restructured listing has been uploaded, and restructures are set to come from it.")
+        ld = usable(listing_data(listing))
+        credit = None
     ends, hist, y0 = load_history(ld.events, fetch)
     base = load_baseline(ld.events, ends, y0, fetch)
-    return build(ld, ends, hist, base)
+    return build(ld, ends, hist, base, credit_listing=credit)

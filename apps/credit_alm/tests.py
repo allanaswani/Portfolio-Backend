@@ -9,7 +9,7 @@ from django.test import TestCase
 from rest_framework.test import APIClient
 
 from . import deposits, lake, portfolio, sheets, vintage
-from .models import AlmRun, MarketRate, RestructureListing
+from .models import AlmRun, MarketRate, RestructureListing, RestructureSource
 
 D = dt.date
 
@@ -70,6 +70,43 @@ class ListingTests(TestCase):
             vintage.read_listing_bytes("l.csv", b"a,b,c\n1,2,3\n")
         with self.assertRaises(ValueError):
             vintage.read_listing_bytes("l.pdf", b"x")
+
+
+class ProfitsRestructureTests(TestCase):
+
+    def test_events_from_postings(self):
+        raw = pd.DataFrame({
+            "account": ["123", "123", None, "456"],
+            "restructure_month": [D(2024, 3, 31), D(2024, 4, 30), D(2024, 3, 31), D(2025, 1, 31)],
+            "codes": ["44122,99100", "44122", "99101", "99910"],
+            "postings": [3, 1, 1, 1], "amount": [100.0, 50.0, 1.0, 9.0],
+            "product": ["VUNA", "VUNA", None, "UPL"], "u": [1, 1, 2, 3], "t": [5, 5, 5, 4], "s": [9, 9, 8, 7]})
+        seen = []
+        ld = vintage.profits_events(lambda sql: seen.append(sql) or raw, codes=[99100, 44122, 7])
+        self.assertIn("justification_code IN (44122, 99100)", seen[0])     # unknown code dropped
+        self.assertIn("reversed_flg = '0'", seen[0])
+        self.assertEqual(ld.source, "profits")
+        self.assertEqual(ld.codes, (44122, 99100))
+        self.assertEqual(len(ld.events), 3)
+        self.assertEqual(list(ld.events[ld.events["account"] == "123"]["event_no"]), [1, 2])
+        first = ld.events.iloc[0]
+        self.assertEqual(first["restructure_type"], "Loan restructure & Arrears capitalisation")
+        self.assertEqual(ld.events[ld.events["account"] == "456"].iloc[0]["restructure_type"],
+                         "Rebooked as a new loan")
+        self.assertEqual(len(ld.skipped), 1)                                # key not on the loan book
+        with self.assertRaises(ValueError):
+            vintage.clean_codes([1, 2])
+
+    def test_against_listing(self):
+        ev = pd.DataFrame({"account": ["1", "1", "2"], "restructure_month": [D(2024, 3, 31), D(2025, 6, 30),
+                                                                             D(2024, 8, 31)]})
+        listed = pd.DataFrame({"account": ["1", "3"], "restructure_month": [D(2024, 4, 30), D(2024, 5, 31)]})
+        flags, t = vintage.against_listing(ev, listed)
+        self.assertEqual(flags, [True, False, False])
+        a = t[t["Year"] == "All"].iloc[0]
+        self.assertEqual((a["Profits events"], a["Also in Credit's listing"], a["Listing events"],
+                          a["Also in Profits"]), (3, 1, 2, 1))
+        self.assertAlmostEqual(a["Share of listing found in Profits"], 0.5)
 
 
 class VintageMathTests(TestCase):
@@ -243,12 +280,24 @@ class AutoRefreshTests(TestCase):
         AlmRun.objects.all().update(status=AlmRun.DONE)
         AlmRun.objects.create(kind=AlmRun.PORTFOLIO, status=AlmRun.DONE)
         with mock.patch.object(lake, "start") as start:
-            self.assertIsNone(lake.auto_refresh())               # no listing: nothing more due
+            # Profits is the default source: due with no listing at all
+            self.assertEqual(lake.auto_refresh(), AlmRun.RESTRUCTURED)
+        AlmRun.objects.create(kind=AlmRun.RESTRUCTURED, status=AlmRun.DONE, params=lake.source_params())
+        with mock.patch.object(lake, "start") as start:
+            self.assertIsNone(lake.auto_refresh())               # up to date
+        RestructureSource.objects.create(source="profits", codes=[99100, 99101])
+        with mock.patch.object(lake, "start") as start:
+            self.assertEqual(lake.auto_refresh(), AlmRun.RESTRUCTURED)   # codes changed
+        AlmRun.objects.create(kind=AlmRun.RESTRUCTURED, status=AlmRun.DONE, params=lake.source_params())
         old = RestructureListing.objects.create(file_name="a.ods", sha256="x")
-        AlmRun.objects.create(kind=AlmRun.RESTRUCTURED, status=AlmRun.DONE, listing=old)
+        RestructureSource.objects.all().update(source="listing")
+        AlmRun.objects.create(kind=AlmRun.RESTRUCTURED, status=AlmRun.DONE, listing=old,
+                              params=lake.source_params())
+        with mock.patch.object(lake, "start") as start:
+            self.assertIsNone(lake.auto_refresh())
         RestructureListing.objects.create(file_name="b.ods", sha256="y")
         with mock.patch.object(lake, "start") as start:
-            self.assertEqual(lake.auto_refresh(), AlmRun.RESTRUCTURED)
+            self.assertEqual(lake.auto_refresh(), AlmRun.RESTRUCTURED)   # a newer listing
 
     def test_a_run_that_died_with_its_worker_is_released(self):
         run = AlmRun.objects.create(kind=AlmRun.DEPOSITS, status=AlmRun.RUNNING)
@@ -323,6 +372,8 @@ class ViewTests(TestCase):
         AlmRun.objects.create(kind=AlmRun.DEPOSITS, status=AlmRun.DONE, result=RESULT)
         got = self.client.get("/credit_alm/deposits/").json()
         self.assertEqual(got["summary"], [["History", "61 month-ends"]])
+        dep = [k for k in self.client.get("/credit_alm/overview/").json()["kinds"] if k["kind"] == "deposits"][0]
+        self.assertEqual((dep["finding"], dep["meta"]["latest_month_end"]), ("CASA grew.", "2026-11-30"))
         small, big = got["sheets"]
         self.assertEqual(small["rows"], [[1]])
         self.assertNotIn("rows", big)                              # sent on request only
@@ -336,8 +387,30 @@ class ViewTests(TestCase):
         self.assertEqual(wb.sheetnames, ["Summary", "Small", "Big"])
         self.assertEqual(self.client.get("/credit_alm/nonsense/").status_code, 404)
 
+    def test_restructure_source(self):
+        self.client.force_authenticate(self.admin)
+        got = self.client.get("/credit_alm/restructure-source/").json()
+        self.assertEqual(got["source"], "profits")
+        self.assertEqual(got["codes"], sorted(vintage.DEFAULT_PROFITS_CODES))
+        # listing chosen with none uploaded
+        self.assertEqual(self.client.post("/credit_alm/restructure-source/", {"source": "listing"},
+                                          format="json").status_code, 409)
+        self.assertEqual(self.client.post("/credit_alm/restructure-source/", {"source": "profits", "codes": [1]},
+                                          format="json").status_code, 400)
+        with mock.patch.object(lake, "start", return_value=AlmRun.objects.create(kind=AlmRun.RESTRUCTURED)) as st:
+            r = self.client.post("/credit_alm/restructure-source/", {"source": "profits", "codes": [99101, 99100]},
+                                 format="json")
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual(st.call_args.args[0], AlmRun.RESTRUCTURED)
+        self.assertEqual(RestructureSource.current(), ("profits", (99100, 99101)))
+        self.assertEqual(self.client.get("/credit_alm/overview/").json()["restructure_source"]["codes"],
+                         [99100, 99101])
+
     def test_run_needs_a_listing_for_the_restructured_vintage(self):
         self.client.force_authenticate(self.admin)
+        with mock.patch.object(lake, "start", return_value=AlmRun.objects.create(kind=AlmRun.RESTRUCTURED)):
+            self.assertEqual(self.client.post("/credit_alm/restructured/run/").status_code, 202)  # Profits
+        RestructureSource.objects.create(source="listing", codes=[99100])
         self.assertEqual(self.client.post("/credit_alm/restructured/run/").status_code, 409)
         with mock.patch.object(lake, "start", return_value=AlmRun.objects.create(kind=AlmRun.DEPOSITS)) as st:
             self.assertEqual(self.client.post("/credit_alm/deposits/run/", {"months": 500},

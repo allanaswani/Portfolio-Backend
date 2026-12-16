@@ -12,7 +12,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from . import lake, sheets, vintage
-from .models import AlmRun, MarketRate, RestructureListing
+from .models import AlmRun, MarketRate, RestructureListing, RestructureSource
 
 #: Administrators, and whoever an administrator puts in this group.
 GROUP = "credit_alm"
@@ -48,6 +48,7 @@ def _run_info(run):
             "finished_at": run.finished_at.isoformat() if run.finished_at else None,
             "error": (run.error or "").split("\n")[0][:500],
             "listing": run.listing.file_name if run.listing_id else None,
+            "source": (run.params or {}).get("source"),
             "latest_month_end": (run.result or {}).get("meta", {}).get("latest_month_end")}
 
 
@@ -84,10 +85,52 @@ class OverviewView(APIView):
         for kind, label in AlmRun.KINDS:
             last = AlmRun.objects.filter(kind=kind).order_by("-started_at").first()
             good = AlmRun.objects.filter(kind=kind, status=AlmRun.DONE).order_by("-started_at").first()
-            out["kinds"].append({"kind": kind, "label": label, "last": _run_info(last), "good": _run_info(good)})
+            res = (good.result or {}) if good else {}
+            out["kinds"].append({"kind": kind, "label": label, "last": _run_info(last), "good": _run_info(good),
+                                 "kpis": res.get("kpis") or [], "meta": res.get("meta") or {},
+                                 "finding": (res.get("observations") or [None])[0]})
         out["listing"] = _listing_info(RestructureListing.objects.order_by("-uploaded_at").first())
         out["market_rate_months"] = MarketRate.objects.count()
+        out["restructure_source"] = _source_info()
         return Response(out)
+
+
+def _source_info():
+    source, codes = RestructureSource.current()
+    row = RestructureSource.objects.order_by("-updated_at").first()
+    return {"source": source, "codes": list(codes),
+            "choices": [{"code": c, "name": n, "default": c in vintage.DEFAULT_PROFITS_CODES}
+                        for c, n in vintage.PROFITS_CODES.items()],
+            "updated_by": row.updated_by if row else None,
+            "updated_at": row.updated_at.isoformat() if row else None}
+
+
+class RestructureSourceView(APIView):
+    """Where the restructured vintage reads restructures. GET -> the setting;
+    POST {"source": "profits"|"listing", "codes": [99100, ...]} changes it and
+    starts a new restructured run."""
+
+    permission_classes = [IsAuthenticated, MayUse]
+
+    def get(self, request):
+        return Response(_source_info())
+
+    def post(self, request):
+        source = str(request.data.get("source") or "").strip()
+        if source not in dict(RestructureSource.SOURCES):
+            return Response({"detail": "source must be 'profits' or 'listing'."}, status=400)
+        try:
+            codes = vintage.clean_codes(request.data.get("codes") or vintage.DEFAULT_PROFITS_CODES)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=400)
+        if source == RestructureSource.LISTING and not RestructureListing.objects.exists():
+            return Response({"detail": "No listing has been uploaded yet - upload Credit's listing first."},
+                            status=409)
+        row = RestructureSource.objects.order_by("-updated_at").first() or RestructureSource()
+        row.source, row.codes, row.updated_by = source, list(codes), _who(request)
+        row.save()
+        run = lake.start(AlmRun.RESTRUCTURED, requested_by=_who(request))
+        return Response({"setting": _source_info(), "run": _run_info(run)}, status=200)
 
 
 class ResultView(APIView):
@@ -162,8 +205,10 @@ class RunView(APIView):
     def post(self, request, kind):
         if not _kind_or_404(kind):
             return Response({"detail": "Unknown analysis."}, status=404)
-        if kind == AlmRun.RESTRUCTURED and not RestructureListing.objects.exists():
-            return Response({"detail": "Upload Credit's restructured listing first."}, status=409)
+        if kind == AlmRun.RESTRUCTURED and RestructureSource.current()[0] == RestructureSource.LISTING \
+                and not RestructureListing.objects.exists():
+            return Response({"detail": "Restructures are set to come from Credit's listing, and none has been "
+                                       "uploaded. Upload it, or switch to Profits postings."}, status=409)
         params = {}
         if kind == AlmRun.DEPOSITS:
             try:

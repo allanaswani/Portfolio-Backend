@@ -66,6 +66,37 @@ class RestructureListing(models.Model):
         ordering = ("-uploaded_at",)
 
 
+class RestructureSource(models.Model):
+    """Where the restructured vintage reads its restructures (one row): Profits
+    postings under the chosen justification codes (automatic, the default), or
+    Credit's uploaded listing. Changing it starts a new run."""
+
+    PROFITS, LISTING = "profits", "listing"
+    SOURCES = ((PROFITS, "Profits postings"), (LISTING, "Credit's listing"))
+
+    source = models.CharField(max_length=10, choices=SOURCES, default=PROFITS)
+    codes = models.JSONField(default=list, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    updated_by = models.CharField(max_length=150, blank=True, default="")
+
+    class Meta:
+        db_table = "credit_alm_restructure_source"
+
+    @classmethod
+    def current(cls):
+        """-> (source, codes tuple). No row yet = Profits with the default codes."""
+        from .vintage import DEFAULT_PROFITS_CODES, clean_codes
+
+        row = cls.objects.order_by("-updated_at").first()
+        if row is None:
+            return cls.PROFITS, clean_codes(DEFAULT_PROFITS_CODES)
+        try:
+            codes = clean_codes(row.codes)
+        except ValueError:
+            codes = clean_codes(DEFAULT_PROFITS_CODES)
+        return row.source, codes
+
+
 class MarketRate(models.Model):
     """Market rates the warehouse does not hold, entered on the page by month:
     CBK's Central Bank Rate and the 91-day Treasury bill rate (month-end or
