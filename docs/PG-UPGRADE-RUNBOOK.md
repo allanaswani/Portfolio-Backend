@@ -1,121 +1,135 @@
-# PostgreSQL 12 → new major version, both hosts — the runbook
+# PostgreSQL 12 → 15, both hosts, staying on RHEL 7 — the runbook
 
 **Every command is labelled `[OLD]` or `[NEW]`. Check the shell prompt before
 you paste: `datawarehouseworker-node1` is OLD (128.2.1.25, the primary),
 `converter-helper` is NEW (10.51.181.25, the streaming standby).**
 
-Both run PostgreSQL 12.1 with the data directory
-`/data/db_data/pgsql/12/data/data` (see `DB-MIGRATION-RUNBOOK.md`). Every
-`psql` here is `sudo -u postgres`, run from `/` (peer authentication).
+Both run PostgreSQL 12.1 on RHEL 7.7 with the data directory
+`/data/db_data/pgsql/12/data/data`. Commands that use `deploy/host/...` are run
+from the backend repo directory after `git pull`.
+
+## Why 15, decided 16 Dec 2026
+
+- PGDG stopped adding RHEL 7 packages in Aug 2023
+  (yum.postgresql.org/news/rhel7-postgresql-rpms-end-of-life/). For RHEL 7
+  x86_64 it still publishes 14 and 15; 16 and later have no RHEL 7 x86_64
+  build. 15 is the highest version these hosts can run.
+- A RHEL 8/9 move is not possible today: OLD is not registered with Red Hat
+  (`subscription-manager status`: Unknown; no subscription repos), so it has
+  no Red Hat repos and no Leapp. It would also change glibc's sort order,
+  forcing a rebuild of every text index (PostgreSQL wiki, "Locale data
+  changes"). Staying on RHEL 7 keeps the OS, glibc and the sort order as they
+  are, so `pg_upgrade --link` needs no reindex.
+
+## What phase 0 established (pg_upgrade_check.sh, 16 Dec 2026)
+
+| | OLD | NEW |
+|---|---|---|
+| encoding / locale, every database | UTF8 / en_US.UTF-8 | same |
+| data checksums | off | off |
+| extensions | plpgsql only | same |
+| tablespaces outside the data directory | none | none |
+| largest database | datawarehouse 482 GB | same (standby) |
+| relations (all databases) | ~6,150 | same |
+| `/data` free | 195 GB | **84 GB** |
+| login hashes | all md5 | same |
+| ETL client | Python 3.6.8, psycopg2 2.8.4, libpq 11 | same |
+| PGDATA set by | `Environment=` in the vendor unit file | same |
+
+Settings carried over are in `deploy/host/pg15/old-host.conf` (OLD's values)
+and `deploy/host/pg15/new-host.conf` (where NEW's differ). `pg_hba.conf` is
+copied file for file on each host; nothing about who may log in changes.
+
+Quiet cron window on OLD: 20:30–23:30 (only the every-few-minutes jobs run;
+crond is stopped for the window anyway).
 
 ## The shape of it
 
 | Phase | Downtime | What happens |
 |---|---|---|
-| 0 Survey | none | `deploy/host/pg_upgrade_check.sh` on both hosts |
-| 1 Prepare | none | new binaries installed beside 12, new cluster created, `pg_upgrade --check` against the LIVE 12 |
+| 1 Prepare | none | 15 installed beside 12, new cluster created, `pg_upgrade --check` against the LIVE 12 |
 | 2 Window | **yes, all clients** | OLD upgraded in place with `pg_upgrade --link` |
 | 3 Verify | none (statistics rebuilding, queries slower) | analyze, smoke tests, clients back |
-| 4 Standby | none | NEW rebuilt on the new version with `pg_basebackup` |
+| 4 Standby | none | NEW rebuilt on 15 with `pg_basebackup` |
 
 **Why the standby is rebuilt rather than upgraded fast.** The PostgreSQL docs
-upgrade a standby with `rsync --hard-links` from the primary, and that only
-works *after `pg_upgrade` and before the new primary is first started*. Doing
-that would leave no untouched copy of version 12 anywhere. Instead the NEW host
-is left exactly as it is through the window: it is the way back (phase 2,
-rollback). It is rebuilt afterwards with a base backup, which takes hours but
-no downtime - the primary keeps serving while it copies.
+upgrade a standby with `rsync --hard-links`, which only works *after
+`pg_upgrade` and before the new primary is first started*. That would leave no
+untouched copy of 12 anywhere. Instead NEW is left exactly as it is through the
+window: it is the way back (phase 2, rollback). It is rebuilt afterwards with a
+base backup - hours, but no downtime.
 
-**Why `--link`.** It hard-links the existing data files into the new cluster
-instead of copying 460+ GB. Its run time grows with the number of tables and
-functions (the survey counts them), not with the gigabytes. The new data
-directory must be on the same filesystem as the old (`/data`), which it is.
+**Why `--link`.** It hard-links the existing data files instead of copying
+480+ GB. Its run time grows with the number of tables and functions, not with
+the gigabytes. The new directory is on the same filesystem (`/data`).
 
 ---
 
-## Phase 0 — survey (no downtime, do now)
+## Phase 1 — prepare OLD (no downtime, any day before the window)
 
-**[OLD]** and then **[NEW]**, from the backend repo directory after `git pull`:
-
+**[OLD]** Add the PostgreSQL 15 repo (the host's old pgdg repos point at paths
+that now return 404/410):
 ```bash
-sh deploy/host/pg_upgrade_check.sh 2>&1 | tee /root/pg_upgrade_check_$(hostname -s).txt
+cp deploy/host/pg15/hf-pgdg15.repo /etc/yum.repos.d/hf-pgdg15.repo
 ```
 
-It changes nothing. Paste both outputs back. They decide:
-
-- **the target version** — the highest one the "can install" section offers on
-  BOTH hosts. Django 5.2 (and the 12 open advisories behind it) needs 14 or later;
-- **initdb's settings** — encoding, locale and checksums must match exactly or
-  `pg_upgrade` refuses;
-- **the extensions** — each must exist for the new version;
-- **what is carried over by hand** — the config-file settings (including
-  `max_connections = 300` and `wal_log_hints = on`), `pg_hba.conf`, and the
-  systemd override that points the service at `/data`;
-- **logins** — `pg_upgrade` keeps every stored hash, so md5 roles keep working
-  provided `pg_hba.conf` is carried over unchanged and `password_encryption`
-  stays `md5` until every client is known to speak SCRAM;
-- **the window** — the cron section shows when the ETLs are quiet.
-
-The commands for phases 1-4 below use the version as `$V`. Each shell session
-starts with the line that sets it, e.g. `export V=16` — **the number is fixed
-only after phase 0.**
-
-## Phase 1 — prepare (no downtime)
-
-**[OLD]** Install the new server beside 12 (PGDG packages install side by side;
-nothing running is touched):
-
+**[OLD]** Dry run of the install - answers "no" at the end, installs nothing.
+The host has no Red Hat repos, so every library 15 needs must already be on
+it. **Paste the output back before going further.** It must end at the
+"Is this ok" prompt with no line starting `Requires:` / `Error:`:
 ```bash
-yum install -y postgresql${V}-server postgresql${V}-contrib
+yum --assumeno install postgresql15-server postgresql15-contrib
 ```
 
-**[OLD]** Create the empty new cluster on `/data`, matching phase 0's encoding,
-locale and checksums. `<ENC>`, `<LOCALE>` and `--data-checksums` (only if 12
-has them) are filled from the survey before this is run:
-
+**[OLD]** The install (beside 12; nothing running is touched). yum asks to
+import the PGDG key the first time; `-y` accepts it, and yum still refuses
+any package the key does not sign:
 ```bash
-mkdir -p /data/db_data/pgsql/${V}/data && chown -R postgres:postgres /data/db_data/pgsql/${V}
-```
-```bash
-sudo -u postgres /usr/pgsql-${V}/bin/initdb -D /data/db_data/pgsql/${V}/data/data --encoding=<ENC> --locale=<LOCALE> --auth-local=peer --auth-host=md5
+yum install -y postgresql15-server postgresql15-contrib
 ```
 
-**[OLD]** Carry the settings over: copy `pg_hba.conf` as is, and append the
-phase 0 config-file settings to the new `postgresql.conf` (written out
-explicitly once the survey is in - never a blind copy of the old file, whose
-removed parameters would stop the new server starting). Add
-`password_encryption = md5`.
-
-**[OLD]** Point the new service at `/data` the way 12's is (the survey shows
-how 12 does it):
-
+**[OLD]** The empty new cluster, matching 12 (UTF8, en_US.UTF-8, no checksums):
 ```bash
-mkdir -p /etc/systemd/system/postgresql-${V}.service.d && printf '[Service]\nEnvironment=PGDATA=/data/db_data/pgsql/%s/data/data\n' "$V" > /etc/systemd/system/postgresql-${V}.service.d/override.conf && systemctl daemon-reload
+mkdir -p /data/db_data/pgsql/15/data && chown -R postgres:postgres /data/db_data/pgsql/15
+```
+```bash
+(cd / && sudo -u postgres /usr/pgsql-15/bin/initdb -D /data/db_data/pgsql/15/data/data --encoding=UTF8 --locale=en_US.UTF-8 --auth-local=peer --auth-host=md5)
 ```
 
-**[OLD]** The dry run, against the LIVE version 12. Allowed with the old server
-running; it changes nothing:
-
+**[OLD]** Settings and logins carried over - 12's `pg_hba.conf` copied as is,
+OLD's settings appended (back in the backend repo directory):
 ```bash
-cd /tmp && sudo -u postgres /usr/pgsql-${V}/bin/pg_upgrade --check -b /usr/pgsql-12/bin -B /usr/pgsql-${V}/bin -d /data/db_data/pgsql/12/data/data -D /data/db_data/pgsql/${V}/data/data --link
+cp /data/db_data/pgsql/12/data/data/pg_hba.conf /data/db_data/pgsql/15/data/data/pg_hba.conf && chown postgres:postgres /data/db_data/pgsql/15/data/data/pg_hba.conf
+```
+```bash
+cat deploy/host/pg15/old-host.conf >> /data/db_data/pgsql/15/data/data/postgresql.conf
 ```
 
-It must end `*Clusters are compatible*`. Anything else is fixed in phase 1, not
-in the window.
+**[OLD]** Point the 15 service at `/data` (a drop-in, so package updates keep it):
+```bash
+mkdir -p /etc/systemd/system/postgresql-15.service.d && printf '[Service]\nEnvironment=PGDATA=/data/db_data/pgsql/15/data/data/\n' > /etc/systemd/system/postgresql-15.service.d/override.conf && systemctl daemon-reload
+```
+
+**[OLD]** The compatibility check against the LIVE 12. Allowed with 12
+running; changes nothing:
+```bash
+(cd /tmp && sudo -u postgres /usr/pgsql-15/bin/pg_upgrade --check -b /usr/pgsql-12/bin -B /usr/pgsql-15/bin -d /data/db_data/pgsql/12/data/data -D /data/db_data/pgsql/15/data/data --link)
+```
+It must end `*Clusters are compatible*`. Anything else is fixed in phase 1,
+not in the window. **Paste it back.**
 
 ## Phase 2 — the window
 
-Announce it to users first (the app, Metabase and every report are down for
-its length). Pick the time from phase 0's cron section. Run under `screen`.
+Announce it first: the portal (both URLs), Customer 360, Metabase and every
+report are down for its length. Run under `screen`.
 
 ### Stop every client
 
-**[NEW]** the app tier there connects to OLD's database:
+**[NEW]** the app tier there uses OLD's database:
 ```bash
 docker stop hf-backend
 ```
-**[OLD]** the app, the ETL cron jobs (crond pauses every job, disk_guard
-included), Metabase:
+**[OLD]** the app, every cron job (disk_guard included), Metabase:
 ```bash
 docker stop hf-backend; systemctl stop crond; pkill -f 'metabase.jar'
 ```
@@ -123,8 +137,8 @@ docker stop hf-backend; systemctl stop crond; pkill -f 'metabase.jar'
 ```bash
 sudo -u postgres psql -X -At -c "select count(*) from pg_stat_activity where backend_type = 'client backend' and pid <> pg_backend_pid()"
 ```
-Anything left is named by the survey's "who is connected" query; stop it at
-its source.
+Anything left: `sudo -u postgres psql -X -c "select client_addr, usename, datname, application_name from pg_stat_activity where backend_type = 'client backend'"`,
+and stop it at its source.
 
 ### Make the standby identical, then upgrade
 
@@ -132,51 +146,56 @@ its source.
 ```bash
 systemctl stop postgresql-12
 ```
-**[NEW]** let it replay the final WAL, then stop it and **leave it stopped and
+**[NEW]** let it replay the last WAL, then stop it and **leave it stopped and
 untouched** until phase 4:
 ```bash
 sleep 30; systemctl stop postgresql-12
 ```
-**[OLD]** and **[NEW]** both lines must show the same location, which proves
-NEW holds every last write as version 12:
+**[OLD]** and **[NEW]** - both must print the same location, which proves NEW
+holds every last write:
 ```bash
 sudo -u postgres /usr/pgsql-12/bin/pg_controldata /data/db_data/pgsql/12/data/data | grep -E 'Latest checkpoint location'
 ```
 
 **[OLD]** the upgrade:
 ```bash
-cd /tmp && sudo -u postgres /usr/pgsql-${V}/bin/pg_upgrade -b /usr/pgsql-12/bin -B /usr/pgsql-${V}/bin -d /data/db_data/pgsql/12/data/data -D /data/db_data/pgsql/${V}/data/data --link
+(cd /tmp && sudo -u postgres /usr/pgsql-15/bin/pg_upgrade -b /usr/pgsql-12/bin -B /usr/pgsql-15/bin -d /data/db_data/pgsql/12/data/data -D /data/db_data/pgsql/15/data/data --link)
 ```
 
-**[OLD]** start the new server, and keep 12 from ever starting on its old
-directory again (its files are now shared with the new cluster):
+**[OLD]** start 15, and keep 12 from ever starting on its old directory again
+(its files are now shared with 15):
 ```bash
-systemctl disable postgresql-12; systemctl enable --now postgresql-${V}
+systemctl disable postgresql-12; systemctl enable --now postgresql-15
 ```
+
+`pg_upgrade` leaves `/tmp/delete_old_cluster.sh`. **Do not run it** until
+phase 4 has finished.
 
 ### Rollback
 
-- **`pg_upgrade` failed, or the new server was never started:** the old
-  cluster is intact. If `pg_upgrade` completed, rename
-  `/data/db_data/pgsql/12/data/data/global/pg_control.old` back to `pg_control`,
-  then `systemctl start postgresql-12` and restart the clients.
-- **The new server was started and is wrong:** 12 on OLD can no longer be used.
-  Promote NEW (`sudo -u postgres /usr/pgsql-12/bin/pg_ctl promote -D /data/db_data/pgsql/12/data/data`)
-  and point the clients at 10.51.181.25. It holds every write up to the
-  window, proved by the checkpoint check above. Writes made to the new server
-  after it started are lost.
+- **`pg_upgrade` failed, or 15 was never started:** 12 is intact. If
+  `pg_upgrade` got as far as linking, rename
+  `/data/db_data/pgsql/12/data/data/global/pg_control.old` back to
+  `pg_control`. Then `systemctl enable --now postgresql-12` and restart the
+  clients (phase 3's client lines).
+- **15 was started and is wrong:** 12 on OLD can no longer be used. Promote NEW
+  (`sudo -u postgres /usr/pgsql-12/bin/pg_ctl promote -D /data/db_data/pgsql/12/data/data`
+  after `systemctl start postgresql-12` on NEW) and point the clients at
+  10.51.181.25. It holds every write up to the window (the checkpoint check
+  above). Writes made to 15 after it started are lost.
 
 ## Phase 3 — verify and reopen
 
-**[OLD]** statistics (the database is usable while it runs; the first stage is
-fast, later stages refine):
+**[OLD]** statistics (the database is usable while it runs):
 ```bash
-sudo -u postgres /usr/pgsql-${V}/bin/vacuumdb --all --analyze-in-stages
+sudo -u postgres /usr/pgsql-15/bin/vacuumdb --all --analyze-in-stages
 ```
-**[OLD]** version and a real read:
+**[OLD]** version, a real read, and the carried settings:
 ```bash
-sudo -u postgres psql -X -At -d datawarehouse -c "select version(), (select count(*) from pg_stat_user_tables)"
+sudo -u postgres psql -X -At -d datawarehouse -c "select version(), (select count(*) from pg_stat_user_tables), current_setting('max_connections'), current_setting('password_encryption'), current_setting('idle_in_transaction_session_timeout')"
 ```
+Expect `PostgreSQL 15.x`, `300`, `md5`, `2min`.
+
 **[OLD]** clients back - cron, the app, Metabase:
 ```bash
 systemctl start crond; docker start hf-backend; cd /data/apps/datascience && sh start_metabase.sh
@@ -185,40 +204,58 @@ systemctl start crond; docker start hf-backend; cd /data/apps/datascience && sh 
 ```bash
 docker start hf-backend
 ```
-Then: log in to the portal, open a scorecard, open Metabase
-(`curl -s -m 10 http://localhost:3000/api/health` on OLD), and watch the next
-ETL run's log.
+Then: log in to the portal on both URLs, open a scorecard and the CEO page,
+`curl -s -m 10 http://localhost:3000/api/health` on OLD (Metabase), and watch
+the next ETL run's log.
 
-## Phase 4 — rebuild the standby (no downtime)
+## Phase 4 — rebuild the standby on 15 (no downtime)
 
-`pg_upgrade` does not carry replication slots, so the slot is created again on
-the new server. Then NEW is rebuilt the same way it was first built
-(`DB-MIGRATION-RUNBOOK.md`, "Take the base backup"), on the new version.
-**Watch the slot daily while the copy runs** - an unconsumed slot filled OLD's
-disk at ~15 GB a day in September.
+Until this finishes **there is no standby**. Start it the morning after phase 3
+has passed. `pg_upgrade` does not carry replication slots, so the slot is made
+again.
 
 **[OLD]**
 ```bash
 sudo -u postgres psql -X -c "select pg_create_physical_replication_slot('converter_helper')"
 ```
-**[NEW]** install the same version, then move 12's directory aside (it stops
-being the fallback the moment this starts - only after phase 3 has passed):
+**[NEW]** in the backend repo directory, after `git pull`: the repo, the
+install (same dry-run rule as phase 1 - `yum --assumeno install postgresql15-server postgresql15-contrib` first), and keep NEW's own `pg_hba.conf`
+(it has the `DWH` 10.21.18.x lines OLD's has not):
 ```bash
-yum install -y postgresql${V}-server postgresql${V}-contrib; systemctl disable postgresql-12
+cp deploy/host/pg15/hf-pgdg15.repo /etc/yum.repos.d/hf-pgdg15.repo && yum install -y postgresql15-server postgresql15-contrib && systemctl disable postgresql-12
 ```
 ```bash
-mv /data/db_data/pgsql/12/data/data /data/db_data/pgsql/12/data/data.v12-fallback && mkdir -p /data/db_data/pgsql/${V}/data && chown -R postgres:postgres /data/db_data/pgsql/${V}
+cp /data/db_data/pgsql/12/data/data/pg_hba.conf /root/pg_hba.converter-helper.v12
 ```
-**[NEW]** under `screen`; hours:
+
+**Space on NEW: 84 GB free, the cluster is 482 GB** - 12's copy and 15's
+cannot both sit on `/data`. 12's copy is deleted, so this is the point of no
+return for the fallback; phase 3 must have passed:
 ```bash
-sudo -u postgres /usr/pgsql-${V}/bin/pg_basebackup -h 128.2.1.25 -U postgres -D /data/db_data/pgsql/${V}/data/data -S converter_helper -X stream -c fast -P -R
+rm -rf /data/db_data/pgsql/12/data/data && mkdir -p /data/db_data/pgsql/15/data && chown -R postgres:postgres /data/db_data/pgsql/15
 ```
-**[NEW]** the same one-line systemd override as OLD (phase 1), then:
+**[NEW]** under `screen`; hours. As `datawarehouse`, the role OLD's
+`pg_hba.conf` allows to replicate from 10.51.181.25 (it asks for that role's
+password):
 ```bash
-systemctl enable --now postgresql-${V}
+(cd / && sudo -u postgres /usr/pgsql-15/bin/pg_basebackup -h 128.2.1.25 -U datawarehouse -D /data/db_data/pgsql/15/data/data -S converter_helper -X stream -c fast -P -R)
 ```
-**Space on NEW.** In October NEW had 108 GB free on `/data` and the cluster is
-463 GB, so version 12's copy and the new one cannot both sit there. Check
-`df -Ph /data` on NEW; unless it shows room for a second full cluster, delete
-`data.v12-fallback` before the `pg_basebackup` (by then phase 3 has passed and
-the new primary is the record).
+**[NEW]** NEW's own logins and tuning back (the copy brought OLD's):
+```bash
+cp /root/pg_hba.converter-helper.v12 /data/db_data/pgsql/15/data/data/pg_hba.conf && chown postgres:postgres /data/db_data/pgsql/15/data/data/pg_hba.conf && cat deploy/host/pg15/new-host.conf >> /data/db_data/pgsql/15/data/data/postgresql.conf
+```
+**[NEW]** the service, as on OLD:
+```bash
+mkdir -p /etc/systemd/system/postgresql-15.service.d && printf '[Service]\nEnvironment=PGDATA=/data/db_data/pgsql/15/data/data/\n' > /etc/systemd/system/postgresql-15.service.d/override.conf && systemctl daemon-reload && systemctl enable --now postgresql-15
+```
+**[OLD]** streaming again (`streaming`, sent = replay within seconds):
+```bash
+sudo -u postgres psql -X -c "select client_addr, state, sent_lsn, replay_lsn from pg_stat_replication"
+```
+**[OLD]** only now, the old 12 files:
+```bash
+sh /tmp/delete_old_cluster.sh
+```
+
+**Watch the slot daily while the copy runs** - an unconsumed slot filled
+OLD's disk at ~15 GB a day in September.

@@ -1,0 +1,10 @@
+# PostgreSQL 15 for RHEL 7 x86_64 (PGDG). The host's old pgdg9.5-12 repos point
+# at rhel-7Server-x86_64 paths that now return 404/410; 15 lives at rhel-7-x86_64.
+# Both PGDG keys that cover RHEL 7 are listed; yum refuses any package that
+# neither signs.
+[hf-pgdg15]
+name=PostgreSQL 15 for RHEL 7 - x86_64
+baseurl=https://download.postgresql.org/pub/repos/yum/15/redhat/rhel-7-x86_64
+enabled=1
+gpgcheck=1
+gpgkey=https://download.postgresql.org/pub/repos/yum/keys/PGDG-RPM-GPG-KEY-RHEL7 https://download.postgresql.org/pub/repos/yum/keys/RPM-GPG-KEY-PGDG

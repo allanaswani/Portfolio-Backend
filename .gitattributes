@@ -1,2 +1,4 @@
 # Shell scripts must stay LF so they run on the Linux prod host
 *.sh text eol=lf
+# Appended to postgresql.conf / dropped in yum.repos.d on the hosts
+deploy/host/pg15/* text eol=lf
