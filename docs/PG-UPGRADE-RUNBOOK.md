@@ -108,8 +108,9 @@ cp /data/db_data/pgsql/12/data/data/pg_hba.conf /data/db_data/pgsql/15/data/data
 cat deploy/host/pg15/old-host.conf >> /data/db_data/pgsql/15/data/data/postgresql.conf
 ```
 Prove it took (reads the config, does not start a server). Expect `300`,
-`Africa/Nairobi`, `md5`, `128MB` - initdb's own defaults are 100,
-Asia/Kathmandu (OLD's OS clock), scram-sha-256, 128MB:
+`Africa/Nairobi`, `md5`, `16384` (`-C` prints shared_buffers in 8kB pages:
+128MB) - initdb's own defaults are 100, Asia/Kathmandu (OLD's OS clock),
+scram-sha-256. Passed on OLD 16 Dec 2026:
 ```bash
 for p in max_connections timezone password_encryption shared_buffers; do sudo -u postgres /usr/pgsql-15/bin/postgres -D /data/db_data/pgsql/15/data/data -C $p; done
 ```
