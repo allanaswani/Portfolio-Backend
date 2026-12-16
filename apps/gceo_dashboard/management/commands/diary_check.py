@@ -15,7 +15,9 @@ Changes nothing.
 from django.core.management.base import BaseCommand
 from django.db import connection
 
-DIGITAL = ("'ESB - ENTERPRISE SERVICE BUS','KOCELA - SUBSCRIBER AND PAYMENT CHANNEL','INTERNET'")
+from apps.gceo_dashboard.views import DIGITAL_CHANNELS, DIGITAL_WHERE_SQL
+
+DIGITAL = ", ".join("'{}'".format(c) for c in DIGITAL_CHANNELS)
 
 
 class Command(BaseCommand):
@@ -45,6 +47,39 @@ class Command(BaseCommand):
                 GROUP BY 1 ORDER BY 1""")
             for m, n, dig, dig_f, cust in cur.fetchall():
                 w(f"{str(m):10}{n:>12,}{dig:>14,}{dig_f:>32,}{cust:>19,}")
+
+            w("\nWhat the chart counts (its exact filter), per month and channel, since 1 Jun 2026:")
+            w(f"  {'month':12}{'channel':42}{'customers':>11}")
+            cur.execute(f"""
+                SELECT date_trunc('month', t.tmstamp)::date, t.chanel_description,
+                       count(DISTINCT t.fk_customercust_id)
+                FROM transaction_diary t
+                WHERE t.tmstamp >= '2026-06-01' AND {DIGITAL_WHERE_SQL}
+                GROUP BY 1, 2 ORDER BY 1, 2""")
+            for m, ch, n in cur.fetchall():
+                w(f"  {str(m):12}{ch[:40]:42}{n:>11,}")
+            cur.execute(f"""
+                SELECT date_trunc('month', t.tmstamp)::date, count(DISTINCT t.fk_customercust_id)
+                FROM transaction_diary t
+                WHERE t.tmstamp >= '2026-06-01' AND {DIGITAL_WHERE_SQL}
+                GROUP BY 1 ORDER BY 1""")
+            w("  The chart's bar (customers on any of the channels, once each):")
+            for m, n in cur.fetchall():
+                w(f"    {str(m):12}{n:>11,}")
+
+            w("\nDigital-channel rows missing a column the chart requires, per month and channel:")
+            w(f"  {'month':12}{'channel':42}{'rows':>11}{'no value_date':>15}{'no account':>12}"
+              f"{'no product':>12}")
+            cur.execute(f"""
+                SELECT date_trunc('month', tmstamp)::date, chanel_description, count(*),
+                       count(*) FILTER (WHERE value_date IS NULL),
+                       count(*) FILTER (WHERE account_number IS NULL),
+                       count(*) FILTER (WHERE product_description IS NULL)
+                FROM transaction_diary
+                WHERE tmstamp >= '2026-06-01' AND chanel_description IN ({DIGITAL})
+                GROUP BY 1, 2 ORDER BY 1, 2""")
+            for m, ch, n, nv, na, np_ in cur.fetchall():
+                w(f"  {str(m):12}{ch[:40]:42}{n:>11,}{nv:>15,}{na:>12,}{np_:>12,}")
 
             w("\nThe same rows by month of tmstamp x month of trx_date (a year 0026 shows here):")
             cur.execute("""

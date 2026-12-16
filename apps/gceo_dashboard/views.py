@@ -580,23 +580,21 @@ class ActiveCustomersMoMView(APIView):
         return Response(rows)
 
 
-@extend_schema(tags=["CEO Dashboard — Channels"])
-class DigitalChannelsMoMView(APIView):
-    # Old gceo customers_active_digital_channles_month_on_month: distinct active
-    # customers per month over digital channels (ESB / KOCELA / INTERNET) from
-    # transaction_diary. The chart reads date_trunc_months + number_active_customers;
-    # the previous ceo_channel_report shape ({month, trx_channel, count}) left the
-    # "Active Digital Customers — Month on Month" chart (and Latest Month Active) empty.
-    permission_classes = [CeoAccess]
+# Digital channels as transaction_diary names them. The bus was renamed in the
+# core: no row says 'ESB - ENTERPRISE SERVICE BUS' after September 2026 and
+# 'WSO2 - ENTERPRISE SERVICE BUS' carries it (2,397,363 rows stamped 1 Oct -
+# 11 Dec 2026, diary_check), so the chart lost the bus from October.
+DIGITAL_CHANNELS = (
+    "ESB - ENTERPRISE SERVICE BUS",
+    "WSO2 - ENTERPRISE SERVICE BUS",
+    "KOCELA - SUBSCRIBER AND PAYMENT CHANNEL",
+    "INTERNET",
+)
 
-    def get(self, request):
-        with connection.cursor() as cur:
-            cur.execute("""
-                SELECT   Date_trunc('months', t.tmstamp)       AS date_trunc_months,
-                         Count(DISTINCT t.fk_customercust_id)   AS number_active_customers
-                FROM     transaction_diary t
-                WHERE    1=1
-                AND      t.justific_name IN ('CHEQUE DEPOSIT OF OTHER BANK (ELEC.CLER)',
+# The Digital Banking Activity filter, shared with manage.py diary_check so
+# the check counts exactly what the chart counts.
+DIGITAL_WHERE_SQL = """
+                t.justific_name IN ('CHEQUE DEPOSIT OF OTHER BANK (ELEC.CLER)',
                                              'IN HOUSE CHEQUES',
                                              'DEPOSIT CASH',
                                              'CASH DEPOSIT FROM ATM',
@@ -663,12 +661,31 @@ class DigitalChannelsMoMView(APIView):
                                              'CLOSED AC BELOW 5Y PER PG')
                 AND      t.chanel_description IS NOT NULL
                 AND      t.value_date IS NOT NULL
-                AND      account_number IS NOT NULL
-                AND      product_description IS NOT NULL
-                AND      tmstamp >= (Now() - interval '366 days')
-                AND      date_trunc('months', tmstamp) != date_trunc('months', now())
-                AND      chanel_description IN ('ESB - ENTERPRISE SERVICE BUS','KOCELA - SUBSCRIBER AND PAYMENT CHANNEL','INTERNET')
-                GROUP BY date_trunc('months', tmstamp)
+                AND      t.account_number IS NOT NULL
+                AND      t.product_description IS NOT NULL
+                AND      t.chanel_description IN (""" + ", ".join(
+    "'{}'".format(c) for c in DIGITAL_CHANNELS) + ")"
+
+
+@extend_schema(tags=["CEO Dashboard — Channels"])
+class DigitalChannelsMoMView(APIView):
+    # Old gceo customers_active_digital_channles_month_on_month: distinct active
+    # customers per month over digital channels (DIGITAL_CHANNELS) from
+    # transaction_diary. The chart reads date_trunc_months + number_active_customers;
+    # the previous ceo_channel_report shape ({month, trx_channel, count}) left the
+    # "Active Digital Customers — Month on Month" chart (and Latest Month Active) empty.
+    permission_classes = [CeoAccess]
+
+    def get(self, request):
+        with connection.cursor() as cur:
+            cur.execute(f"""
+                SELECT   Date_trunc('months', t.tmstamp)       AS date_trunc_months,
+                         Count(DISTINCT t.fk_customercust_id)   AS number_active_customers
+                FROM     transaction_diary t
+                WHERE    {DIGITAL_WHERE_SQL}
+                AND      t.tmstamp >= (Now() - interval '366 days')
+                AND      date_trunc('months', t.tmstamp) != date_trunc('months', now())
+                GROUP BY date_trunc('months', t.tmstamp)
             """)
             cols = [c[0] for c in cur.description]
             rows = [dict(zip(cols, row)) for row in cur.fetchall()]
