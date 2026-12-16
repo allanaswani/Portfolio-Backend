@@ -728,6 +728,33 @@ def headline(s, skipped, ends, cmp_all, listing):
     return [[a, b] for a, b in rows]
 
 
+def kpis(s, cmp_all):
+    from .sheets import kpi
+
+    perf = s[s["performing_at_restructure"]]
+    npl = s[s["npl_at_restructure"]]
+
+    def rate(frame, mob):
+        seen = frame[frame["months_observed"] >= mob]
+        if not len(seen):
+            return None, 0
+        return float((seen["default_mob"].notnull() & (seen["default_mob"] <= mob)).sum()) / len(seen), len(seen)
+
+    out = [kpi("Restructures followed", int(len(s)), "int", "{:,} accounts, {:,} restructured more than once".format(
+        int(s["account"].nunique()), int((s.groupby("account").size() > 1).sum())))]
+    for m in (12, 24):
+        r, n = rate(perf, m)
+        book = cmp_all.get("Book M{}".format(m)) if cmp_all else None
+        out.append(kpi("Defaulted within {} months".format(m), r, "pct",
+                       "of {:,} Normal/Watch going in".format(n), compare=book, compare_label="book",
+                       tone="bad" if r is not None and book is not None and r > book else None))
+    seen = npl[npl["state_mob_12"].notnull()]
+    out.append(kpi("NPL going in, cured by month 12",
+                   float(seen["state_mob_12"].isin(["Normal", "Watch"]).sum()) / len(seen) if len(seen) else None,
+                   "pct", "Normal or Watch 12 months later, of {:,}".format(len(seen))))
+    return out
+
+
 def observations(s, cmp_year, cmp_all, by_type, cure_type, cure12):
     out = []
     perf = s[s["performing_at_restructure"]]
@@ -905,6 +932,7 @@ def build(listing, ends, hist, base):
                      ends[-1].isoformat()),
                  "latest_month_end": ends[-1].isoformat()},
         "summary": headline(s, skipped, ends, cmp_all, listing),
+        "kpis": kpis(s, cmp_all),
         "observations": observations(s, cmp_year, cmp_all, by_type, cure_type, cure12),
         "charts": {"curve": book_curve(s, rates),
                    "by_year": [{"year": str(r["Restructured in"]), "events": r["Events"],

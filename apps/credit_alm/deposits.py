@@ -683,6 +683,39 @@ def headline(data, trend, core, td_total):
     return [[a, b] for a, b in rows]
 
 
+def kpis(data, trend, core, td_total):
+    from .sheets import kpi
+
+    ends = data["ends"]
+    last, first = trend.iloc[-1], trend.iloc[0]
+    casa, call, td = last["CASA (CA + SA)"], last["CALL"], last["TD balance"]
+    growth = casa / first["CASA (CA + SA)"] - 1 if first["CASA (CA + SA)"] else None
+    out = [kpi("Total deposits", casa + call + td, "kes",
+               "CASA {}, call {}, term {}".format(_kes(casa), _kes(call), _kes(td))),
+           kpi("CASA", casa, "kes", "{} since {}".format(_pct(growth), ends[0].strftime("%b %Y"))
+               if growth is not None else None)]
+    if len(core):
+        cb, tot = core["Core balance"].sum(), core["Balance now"].sum()
+        wam = (core["Core balance"] * core["Behavioural maturity used (years)"]).sum() / cb if cb else None
+        out.append(kpi("Core share of CASA + call", cb / tot if tot else None, "pct",
+                       "{} core, BCBS-capped".format(_kes(cb))))
+        out.append(kpi("Behavioural maturity of the core", wam, "years", "balance-weighted"))
+    if len(td_total):
+        t = td_total[td_total.iloc[:, 0] == "Total"].iloc[0]
+        out.append(kpi("TD rollover (value)", t["Rollover rate (value) %"], "pct",
+                       "{:,} maturities, {} by count".format(int(t["Matured"]), _pct(t["Rollover rate (count) %"]))))
+        out.append(kpi("TD run-off (value)", t["Run-off rate (value) %"], "pct",
+                       "{} re-placed on a new account".format(
+                           _pct(t["Moved balance"] / t["Matured balance"]) if t["Matured balance"] else "n/a")))
+    return out
+
+
+def core_chart(core):
+    return [{"name": "{} {}".format(r["Category"], r["Group"]), "core": r["Core recommended %"],
+             "measured": r["Core measured %"], "years": r["Behavioural maturity used (years)"],
+             "balance": r["Balance now"], "set_by": r["Core set by"]} for _, r in core.iterrows()]
+
+
 def observations(data, trend, core, ret_sum, td_total, td_group, td_tenor, td_size, sens, rate_env):
     """Statements of what the figures show - each one read off a table on
     this page, none added from outside it."""
@@ -762,8 +795,9 @@ def observations(data, trend, core, ret_sum, td_total, td_group, td_tenor, td_si
             out.append("{}: correlation {:.2f} over {} months ({}).".format(
                 r["Measure"], r["Correlation"], int(r["Months"]), _strength(r["Correlation"])))
     if not any("CBR" in str(m) for m in sens.loc[sens["Months"] >= 6, "Measure"]):
-        out.append("CBR and 91-day T-bill rates are not in the warehouse. Enter them by month on this page "
-                   "(Market rates) and the next run measures CASA and rollover against them.")
+        out.append("Fewer than 6 months of CBR are available, so sensitivity to the CBR is not measured. The CBR is "
+                   "not in the warehouse; the 91-day T-bill comes from Treasury's monthly rates file from Sep 2026. "
+                   "Earlier months are entered under Market rates and the next run measures against them.")
     return out
 
 
@@ -825,7 +859,8 @@ DATA_REQUIREMENTS = [
      "Month-ends from Jan 2016; the analysis uses the last 60."),
     ("Customer segment", "In the warehouse (customer_category BUSISEG)", "Today's segment only - no history kept."),
     ("Central Bank Rate by month", "Not in the warehouse", "Entered on this page (Market rates)."),
-    ("91-day Treasury bill rate by month", "Not in the warehouse", "Entered on this page (Market rates)."),
+    ("91-day Treasury bill rate by month", "Treasury's KES AND SOFR RATES file (lake, from Sep 2026)",
+     "Read automatically; months before the file, or a different figure, are entered on this page."),
     ("Daily TD placements and withdrawals", "Not used", "Monthly snapshots suffice for monthly run-off; a TD "
                                                          "renewed twice inside one month shows once."),
 ]
@@ -897,9 +932,11 @@ def build(data, rates=None):
                  "source": "delta.gold_db.eom_deposits (Profits month-end deposit snapshots)",
                  "period": "{} to {} ({} month-ends)".format(ends[0].isoformat(), ends[-1].isoformat(), len(ends)),
                  "latest_month_end": ends[-1].isoformat(),
+                 "months": [d.strftime("%Y-%m") for d in ends],
                  "market_rate_months": sum(1 for v in rates.values() if v.get("cbr") is not None
                                            or v.get("tbill_91") is not None)},
         "summary": headline(data, trend, core, td_tenor),
+        "kpis": kpis(data, trend, core, td_tenor),
         "observations": observations(data, trend, core, ret_sum, td_tenor, td_group, td_tenor, td_size, sens,
                                      rate_env),
         "charts": {
@@ -908,10 +945,47 @@ def build(data, rates=None):
             "rollover": [{"month": r["Month"], "rollover": r["Rollover rate (value) %"],
                           "runoff": r["Run-off rate (value) %"]}
                          for _, r in td_month[td_month["Month"] != "Total"].iterrows()],
+            "core": core_chart(core) if len(core) else [],
+            "tenor": [{"tenor": r["Tenor"], "rollover": r["Rollover rate (value) %"],
+                       "runoff": r["Run-off rate (value) %"], "matured": r["Matured balance"]}
+                      for _, r in td_tenor[td_tenor["Tenor"] != "Total"].iterrows()],
         },
         "sheets": sheets,
     }
 
 
+#: Treasury's monthly "KES AND SOFR RATES" file, loaded to the lake (first one:
+#: 30 Sep 2026). Its 91-day KES yield fills the T-bill for a month nobody typed.
+TREASURY_SQL = """
+SELECT report_date, kes_ytm FROM delta.gold_db.kes_and_sofr_rates
+WHERE TRIM(kes_tenor) = '91 D' AND kes_ytm IS NOT NULL
+"""
+
+
+def treasury_rates(fetch):
+    """{"YYYY-MM": 91-day yield in %} from the Treasury file; {} if unreadable."""
+    try:
+        t = fetch(TREASURY_SQL)
+    except Exception:  # noqa: BLE001 - an extra source, never the run
+        return {}
+    out = {}
+    for _, r in t.sort_values("report_date").iterrows():
+        out[pd.Timestamp(r["report_date"]).strftime("%Y-%m")] = round(float(r["kes_ytm"]) * 100, 3)
+    return out
+
+
+def merged_rates(typed, treasury):
+    """Typed rates win; the Treasury file fills a T-bill left blank."""
+    out = {k: dict(v) for k, v in (typed or {}).items()}
+    for month, tb in treasury.items():
+        row = out.setdefault(month, {"cbr": None, "tbill_91": None})
+        if row.get("tbill_91") is None:
+            row["tbill_91"] = tb
+    return out
+
+
 def run(fetch, months=60, rates=None):
-    return build(load(fetch, months), rates=rates)
+    treasury = treasury_rates(fetch)
+    result = build(load(fetch, months), rates=merged_rates(rates, treasury))
+    result["meta"]["treasury_91d"] = treasury
+    return result

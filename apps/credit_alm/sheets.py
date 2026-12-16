@@ -87,6 +87,15 @@ def sheet(key, name, heading, frame, kinds=None):
             "kinds": out_kinds, "rows": rows}
 
 
+def kpi(label, value, kind, note=None, compare=None, compare_label=None, tone=None):
+    """One headline figure for the page's KPI strip. kind: kes | pct | years |
+    int. compare: the same measure for a reference (e.g. the book), shown
+    beside it. tone: 'bad' / 'good' when the figure is plainly one or the
+    other against its reference, else None."""
+    return {"label": label, "value": _plain(value), "kind": kind, "note": note,
+            "compare": _plain(compare), "compare_label": compare_label, "tone": tone}
+
+
 def table(key, name, heading, columns, rows, kinds):
     return {"key": key, "name": name[:31], "heading": heading, "columns": list(columns),
             "kinds": list(kinds), "rows": [[_plain(v) for v in r] for r in rows]}

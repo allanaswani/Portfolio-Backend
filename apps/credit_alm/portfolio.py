@@ -213,6 +213,27 @@ def headline(rows, latest, term, mobile):
     return [[a, b] for a, b in out]
 
 
+def kpis(term, mobile):
+    from .sheets import kpi
+
+    def one(frame, m, mob_col="default_mob"):
+        c = curve(frame.assign(_k=1), "_k", mob_col=mob_col)
+        return c.iloc[0]["M{}".format(m)] if len(c) else None
+
+    amount = float(term["amount"].sum())
+    return [
+        kpi("Term loans disbursed", amount, "kes", "{:,} accounts since {}".format(
+            int(term["accounts"].sum()), FIRST_COHORT[:4])),
+        kpi("90+ days within 12 months", one(term, 12), "pct", "term loans, cohorts that reached 12 months"),
+        kpi("90+ days within 24 months", one(term, 24), "pct", "term loans"),
+        kpi("90+ days within 36 months", one(term, 36), "pct", "term loans"),
+        kpi("Graded NPL within 12 months", one(graded_cohorts(term), 12, "graded_mob"), "pct",
+            "bank grade, cohorts from Oct 2021"),
+        kpi("Mobile loans 90+ within 6 months", one(mobile, 6), "pct", "{:,} mobile loans".format(
+            int(mobile["accounts"].sum()))),
+    ]
+
+
 def observations(by_year, by_product, split, mobile_year, graded_year):
     out = ["Default here is 90+ days overdue or written off unless it says bank grade: the warehouse carries the "
            "bank's 1-5 loan grade only from the 30 Sep 2021 month-end."]
@@ -340,6 +361,7 @@ def build(rows, latest):
                                                                     latest.isoformat()),
                  "latest_month_end": latest.isoformat()},
         "summary": headline(rows, latest, term, mobile),
+        "kpis": kpis(term, mobile),
         "observations": observations(by_year, by_product, split, mobile_year, graded_year),
         "charts": {"curve": curve_chart, "years": [str(y) for y in years]},
         "sheets": sheets,

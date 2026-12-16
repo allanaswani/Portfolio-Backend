@@ -113,7 +113,7 @@ class ResultView(APIView):
                 entry["rows"] = sh["rows"]
             listed.append(entry)
         return Response({"kind": kind, "label": KINDS[kind], "run": _run_info(run), "last": _run_info(last),
-                         "meta": res.get("meta"), "summary": res.get("summary"),
+                         "meta": res.get("meta"), "summary": res.get("summary"), "kpis": res.get("kpis") or [],
                          "observations": res.get("observations"), "charts": res.get("charts"),
                          "sheets": listed})
 
@@ -242,11 +242,22 @@ class MarketRatesView(APIView):
     permission_classes = [IsAuthenticated, MayUse]
 
     def get(self, request):
-        return Response([{"month": r.month.strftime("%Y-%m"),
-                          "cbr": float(r.cbr) if r.cbr is not None else None,
-                          "tbill_91": float(r.tbill_91) if r.tbill_91 is not None else None,
-                          "updated_by": r.updated_by, "updated_at": r.updated_at.isoformat()}
-                         for r in MarketRate.objects.order_by("month")])
+        """Every month of the latest deposit run (newest first), with what was
+        typed and what Treasury's rates file gave for the 91-day T-bill."""
+        typed = {r.month.strftime("%Y-%m"): r for r in MarketRate.objects.all()}
+        run = AlmRun.objects.filter(kind=AlmRun.DEPOSITS, status=AlmRun.DONE).order_by("-started_at").first()
+        meta = (run.result or {}).get("meta", {}) if run else {}
+        treasury = meta.get("treasury_91d") or {}
+        months = sorted(set(meta.get("months") or []) | set(typed) | set(treasury), reverse=True)
+        rows = []
+        for m in months:
+            r = typed.get(m)
+            rows.append({"month": m,
+                         "cbr": float(r.cbr) if r and r.cbr is not None else None,
+                         "tbill_91": float(r.tbill_91) if r and r.tbill_91 is not None else None,
+                         "treasury_91d": treasury.get(m),
+                         "updated_by": r.updated_by if r else None})
+        return Response({"rows": rows, "from_run": bool(run)})
 
     def post(self, request):
         rows = request.data.get("rates")

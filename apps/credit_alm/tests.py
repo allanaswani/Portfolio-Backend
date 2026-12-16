@@ -166,6 +166,17 @@ class DepositMathTests(TestCase):
         self.assertAlmostEqual(total["Total"], 124.0)
         self.assertAlmostEqual(sum(total[b[0]] for b in deposits.BANDS), 124.0, places=6)
 
+    def test_treasury_fills_only_a_blank_tbill(self):
+        f = lambda sql: pd.DataFrame({"report_date": [D(2026, 9, 30)], "kes_ytm": [0.087781]})  # noqa: E731
+        tr = deposits.treasury_rates(f)
+        self.assertEqual(tr, {"2026-09": 8.778})
+        m = deposits.merged_rates({"2026-09": {"cbr": 9.5, "tbill_91": 8.1}, "2026-08": {"cbr": 9.75,
+                                                                                          "tbill_91": None}}, tr)
+        self.assertEqual(m["2026-09"]["tbill_91"], 8.1)                    # typed wins
+        m = deposits.merged_rates({}, tr)
+        self.assertEqual(m["2026-09"], {"cbr": None, "tbill_91": 8.778})
+        self.assertEqual(deposits.treasury_rates(lambda sql: 1 / 0), {})  # unreadable: no rates, no failure
+
     def test_market_rates_join_the_trend_by_month(self):
         trend = pd.DataFrame({"Month End": [D(2026, 10, 31), D(2026, 11, 30)]})
         t = deposits.with_market_rates(trend, {"2026-11": {"cbr": 9.5, "tbill_91": None}})
@@ -361,6 +372,12 @@ class ViewTests(TestCase):
         self.assertEqual(r.json()["saved"], 2)
         self.assertEqual(float(MarketRate.objects.get(month=D(2026, 10, 1)).cbr), 9.75)
         self.assertEqual(deposits.saved_rates()["2026-11"], {"cbr": 9.5, "tbill_91": None})
+        AlmRun.objects.create(kind=AlmRun.DEPOSITS, status=AlmRun.DONE, result={"meta": {
+            "months": ["2026-09", "2026-10", "2026-11"], "treasury_91d": {"2026-09": 8.778}}})
+        got = self.client.get("/credit_alm/market-rates/").json()["rows"]
+        self.assertEqual([r["month"] for r in got], ["2026-11", "2026-10", "2026-09"])   # every run month
+        self.assertEqual(got[2]["treasury_91d"], 8.778)
+        self.assertIsNone(got[2]["tbill_91"])
         r = self.client.post("/credit_alm/market-rates/", {"rates": [{"month": "2026-11", "cbr": ""}]},
                              format="json")
         self.assertEqual(r.json()["removed"], 1)
