@@ -4302,9 +4302,18 @@ def build_card(sales_code, profile=None, as_at=None):
                     for b in workbook_cards.SPECS) if r is not None), None)
         except Exception:  # noqa: BLE001 - before migration 0063
             held = None
-        if held is not None:
+        # Never sent a card but held by a workbook all the same - a List
+        # holder the desk has not sent one yet, or a roster branch manager on
+        # the branch's card (Monica Kamau, MK4474, shown November on 16 Dec).
+        if held is not None or workbook_cards.holds_workbook_card(sales_code):
             as_at = datetime.date.today()
     card = _engine_card(sales_code, profile=profile, as_at=as_at)
+    if as_at is None and str(
+            (card.get("staff") or {}).get("role_code") or "") in workbook_cards.ROSTER_SHEETS:
+        # A back-office role on the roster but on no List gets the role's
+        # workbook card (roster_holder), so its open month is today as well.
+        as_at = datetime.date.today()
+        card = _engine_card(sales_code, profile=profile, as_at=as_at)
     if card.get("live") or not card.get("has_card"):
         try:
             with transaction.atomic():

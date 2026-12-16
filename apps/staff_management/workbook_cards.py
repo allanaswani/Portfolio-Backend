@@ -2629,6 +2629,34 @@ def bbm_successor(code, as_at=None):
     return same[0], (name or "").strip(), branch
 
 
+def holds_workbook_card(code, year=None):
+    """Does a workbook give this code its card, though the desk never sent
+    them one? → True/False.
+
+    build_card reads "now" as today only for somebody with a stored card; the
+    rest fell to the last closed month. Monica Kamau (MK4474), on Naivasha's
+    branch card through bbm_successor, was therefore shown November 2026 and
+    "as at 30 Nov" on every live line on 16 Dec, while the List's own holders
+    read 16 Dec. A List holder the desk has not sent a card yet, and a roster
+    branch manager scored on the branch's card, are workbook cards like any
+    other: their open month is today."""
+    key = str(code or "").strip().replace(" ", "").upper()
+    if not key:
+        return False
+    year = year or datetime.date.today().year
+    try:
+        for spec in SPECS.values():
+            book = saved(spec.files[0], year)
+            if book is None:
+                continue
+            if any(h.sales_code == key and h.sheet and h.sheet in book["cards"]
+                   for h in holders(book)):
+                return True
+        return bbm_successor(key) is not None
+    except Exception:  # noqa: BLE001 - unreadable: the card keeps its old month
+        return False
+
+
 def roster_roles():
     """sales code -> (name, role, branch, pf, active) off
     branch_employee_dmc_data, the active row first - the roster the platform's
