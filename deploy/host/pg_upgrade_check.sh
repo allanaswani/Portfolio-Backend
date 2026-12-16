@@ -62,9 +62,11 @@ q "select spcname || '  ' || pg_tablespace_location(oid) from pg_tablespace wher
 echo "(nothing above = none)"
 
 section "Settings from the config file (to carry over to the new cluster)"
-q "select name || ' = ' || setting || coalesce(' ' || unit, '') || '   (' || sourcefile || ':' || sourceline || ')' from pg_settings where source = 'configuration file' order by name"
+# primary_conninfo carries the replication password: masked everywhere.
+mask() { sed -E 's/password=[^ ]*/password=****/g'; }
+q "select name || ' = ' || setting || coalesce(' ' || unit, '') || '   (' || sourcefile || ':' || sourceline || ')' from pg_settings where source = 'configuration file' order by name" | mask
 echo "-- postgresql.auto.conf (ALTER SYSTEM):"
-cat "${DATA_DIR:-$DATA_DIR_DEFAULT}/postgresql.auto.conf" 2>/dev/null | grep -v '^#' | grep -v '^$'
+cat "${DATA_DIR:-$DATA_DIR_DEFAULT}/postgresql.auto.conf" 2>/dev/null | grep -v '^#' | grep -v '^$' | mask
 
 section "pg_hba.conf rules (comments dropped)"
 grep -v '^[[:space:]]*#' "${DATA_DIR:-$DATA_DIR_DEFAULT}/pg_hba.conf" 2>/dev/null | grep -v '^[[:space:]]*$'
@@ -76,7 +78,7 @@ q "select rolname || '  ' || case when rolpassword is null then 'no password' wh
 section "Replication"
 q "select 'standby ' || client_addr || '  state=' || state || '  sent=' || sent_lsn || '  replay=' || coalesce(replay_lsn::text, '-') from pg_stat_replication"
 q "select 'slot ' || slot_name || '  type=' || slot_type || '  active=' || active from pg_replication_slots"
-q "select 'receiving from: ' || conninfo from pg_stat_wal_receiver" | sed 's/password=[^ ]*/password=****/'
+q "select 'receiving from: ' || conninfo from pg_stat_wal_receiver" | mask
 echo "(nothing above = no replication on this host)"
 
 section "Who is connected now (by client address and program)"
