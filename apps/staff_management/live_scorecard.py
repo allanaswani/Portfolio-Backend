@@ -1967,9 +1967,17 @@ def live_actuals(sales_code, staff_name="", staff_pf="", branch="",
     # Defaulting to the last CLOSED month, not to today: a card built on the
     # 3rd would otherwise show two days of a month against a target
     # pro-rated to two days, which is noise rather than performance.
+    #
+    # 17 Dec 2026: the live card now reads TODAY, not the last closed month.
+    # Everyone a workbook holds already did (build_card passes today), so a
+    # roster-only card - MG3929 - showed income, IFRS, property and Weighted
+    # TAT "as at 30 Nov" beside colleagues read to 17 Dec. Readers that date
+    # a figure by their own data (the IFRS month, the activity feed's month,
+    # HR's training return, Aruti's leave report) still say how far that data
+    # reaches, and the target is pro-rated to the line's own date.
     today = as_at or datetime.date.today()
     year = today.year
-    monthly = (today if as_at else last_closed_month_end(today))
+    monthly = today
     # %-d is a glibc extension and raises on Windows, so the day is formatted
     # by hand - this module is imported by the test suite on both.
     monthly_label = f"as at {monthly.day} {monthly:%b %Y}"
@@ -2636,12 +2644,15 @@ def live_actuals(sales_code, staff_name="", staff_pf="", branch="",
                 return _figure(found, running, (
                     f"Weighted TAT Dashboard, {running:%B %Y} to date "
                     f"({running.day} {running:%b %Y})"))
-        found = weighted_tat.score(monthly, code=sales_code)
+        # Nothing for the running month yet (the 1st, before the ETL): the
+        # month just closed.
+        month = monthly if as_at else last_closed_month_end(monthly)
+        found = weighted_tat.score(month, code=sales_code)
         if found is None:
             return _figure(None, problem=(
-                f"no Weighted TAT for this sales code for {monthly:%B %Y}: the "
+                f"no Weighted TAT for this sales code for {month:%B %Y}: the "
                 f"dashboard ETL has not run for it and no dashboard was loaded"))
-        return _figure(found, monthly, f"Weighted TAT Dashboard, {monthly:%B %Y}")
+        return _figure(found, month, f"Weighted TAT Dashboard, {month:%B %Y}")
 
     attempt("weighted_tat", weighted)
 
@@ -4356,7 +4367,70 @@ def build_card(sales_code, profile=None, as_at=None):
             scored = None
         if scored is not None:
             return scored
+    if as_at is None and card.get("has_card") and card.get("live"):
+        # The engine's live card reads today. A line that has not moved past
+        # the month just closed keeps that month as it closed (the workbook
+        # cards' rule, 11 Nov 2026; asked again 17 Dec 2026 for MG3929).
+        closed_end = last_closed_month_end()
+        try:
+            with transaction.atomic():
+                closed = _engine_card(sales_code, profile=profile, as_at=closed_end)
+        except Exception:  # noqa: BLE001 - the live card stands on its own
+            closed = None
+        if closed and closed.get("has_card"):
+            card = hold_closed_month(card, closed, closed_end)
     return card
+
+
+#: Month rates, not running totals: they move both ways (11 Nov 2026 - the
+#: Weighted TAT dashboard and the TAT report are exempt from the hold).
+MOVES_BOTH_WAYS = {"weighted_tat", "tat_seller_month", "tat_days", "tat_within_sla"}
+
+
+def hold_closed_month(live, closed, closed_end):
+    """``live`` with every line whose live score is below (or missing beside)
+    the closed month's score replaced by the closed month's line, totals
+    recomputed. Lines pair by perspective and KPI code."""
+    import copy
+
+    def num(v):
+        return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+    pool = {}
+    for p in closed.get("perspectives", []):
+        for ln in p["lines"]:
+            pool.setdefault((p["perspective"], ln.get("kpi_code")), []).append(ln)
+    out = copy.deepcopy(live)
+    total = scored_w = unscored_w = 0.0
+    scored = pending = 0
+    for p in out.get("perspectives", []):
+        for i, ln in enumerate(p["lines"]):
+            same = pool.get((p["perspective"], ln.get("kpi_code"))) or []
+            then = same.pop(0) if same else None
+            source = SOURCES.get(ln.get("kpi_code"))
+            if (then is not None
+                    and getattr(source, "actual_key", None) not in MOVES_BOTH_WAYS
+                    and num(then.get("score"))
+                    and (not num(ln.get("score"))
+                         or then["score"] > ln["score"] + 1e-9)):
+                kept = copy.deepcopy(then)
+                kept["as_at"] = (f"{then.get('as_at') or ''} - as the month closed "
+                                 f"({closed_end.day} {closed_end:%b %Y}); nothing "
+                                 f"since scores higher").lstrip(" -")
+                kept["held_closed_month"] = True
+                p["lines"][i] = ln = kept
+            weight = ln.get("weight") or 0.0
+            if num(ln.get("weighted_score")):
+                total += ln["weighted_score"]
+                scored += 1
+                scored_w += weight
+            else:
+                pending += 1
+                unscored_w += weight
+    out.update({"performance_score": round(total, 4), "scored_lines": scored,
+                "pending_lines": pending, "scored_weight": round(scored_w, 4),
+                "unscored_weight": round(unscored_w, 4)})
+    return out
 
 
 def _engine_card(sales_code, profile=None, as_at=None, warehouse_only=False):
