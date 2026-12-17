@@ -92,6 +92,18 @@ class OverviewView(APIView):
         out["listing"] = _listing_info(RestructureListing.objects.order_by("-uploaded_at").first())
         out["market_rate_months"] = MarketRate.objects.count()
         out["restructure_source"] = _source_info()
+        info = lake.lake_latest(check=False) or {}
+        out["lake"] = {"dates": info.get("dates") or {}, "checked_at": info.get("checked_at"),
+                       "error": info.get("error") or "",
+                       "check_every_minutes": int(lake.LAKE_CHECK_EVERY.total_seconds() // 60)}
+        deposits_run = AlmRun.objects.filter(kind=AlmRun.DEPOSITS, status=AlmRun.DONE).order_by("-started_at").first()
+        meta = ((deposits_run.result or {}).get("meta") or {}) if deposits_run else {}
+        cbr = meta.get("profits_cbr") or {}
+        tb = meta.get("treasury_91d") or {}
+        out["rates_feed"] = {"cbr_months": len(cbr), "cbr_first": min(cbr) if cbr else None,
+                             "cbr_last": max(cbr) if cbr else None,
+                             "cbr_latest": cbr[max(cbr)] if cbr else None,
+                             "tbill_months": len(tb), "tbill_last": max(tb) if tb else None}
         return Response(out)
 
 
@@ -280,7 +292,9 @@ def _rate(value):
 
 
 class MarketRatesView(APIView):
-    """CBR and 91-day T-bill by month, which the warehouse does not hold.
+    """CBR and 91-day T-bill by month. Both fill themselves where the bank's
+    data holds them (the CBR from core banking's CBR-linked loan base rate,
+    the T-bill from Treasury's rates file); a typed value wins.
     POST {"rates": [{"month": "YYYY-MM", "cbr": 9.75, "tbill_91": 8.1}, ...]}
     sets those months; a month sent with both blank is removed."""
 
@@ -288,12 +302,13 @@ class MarketRatesView(APIView):
 
     def get(self, request):
         """Every month of the latest deposit run (newest first), with what was
-        typed and what Treasury's rates file gave for the 91-day T-bill."""
+        typed and what core banking and Treasury's file gave."""
         typed = {r.month.strftime("%Y-%m"): r for r in MarketRate.objects.all()}
         run = AlmRun.objects.filter(kind=AlmRun.DEPOSITS, status=AlmRun.DONE).order_by("-started_at").first()
         meta = (run.result or {}).get("meta", {}) if run else {}
         treasury = meta.get("treasury_91d") or {}
-        months = sorted(set(meta.get("months") or []) | set(typed) | set(treasury), reverse=True)
+        cbr = meta.get("profits_cbr") or {}
+        months = sorted(set(meta.get("months") or []) | set(typed) | set(treasury) | set(cbr), reverse=True)
         rows = []
         for m in months:
             r = typed.get(m)
@@ -301,8 +316,10 @@ class MarketRatesView(APIView):
                          "cbr": float(r.cbr) if r and r.cbr is not None else None,
                          "tbill_91": float(r.tbill_91) if r and r.tbill_91 is not None else None,
                          "treasury_91d": treasury.get(m),
+                         "profits_cbr": cbr.get(m),
                          "updated_by": r.updated_by if r else None})
-        return Response({"rows": rows, "from_run": bool(run)})
+        return Response({"rows": rows, "from_run": bool(run),
+                         "computed_at": (meta.get("computed_at") if meta else None)})
 
     def post(self, request):
         rows = request.data.get("rates")

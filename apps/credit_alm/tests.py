@@ -214,6 +214,16 @@ class DepositMathTests(TestCase):
         self.assertEqual(m["2026-09"], {"cbr": None, "tbill_91": 8.778})
         self.assertEqual(deposits.treasury_rates(lambda sql: 1 / 0), {})  # unreadable: no rates, no failure
 
+    def test_cbr_from_core_banking_fills_a_blank_cbr(self):
+        f = lambda sql: pd.DataFrame({"month": ["2025-12", "2026-02", "2026-03"],  # noqa: E731
+                                      "lo": [9.0, 8.75, 8.5], "hi": [9.0, 8.75, 8.75]})
+        cbr = deposits.profits_cbr(f)
+        self.assertEqual(cbr, {"2025-12": 9.0, "2026-02": 8.75})           # loans disagree in March: left out
+        m = deposits.merged_rates({"2026-02": {"cbr": 9.1, "tbill_91": None}}, {}, cbr)
+        self.assertEqual(m["2026-02"]["cbr"], 9.1)                          # typed wins
+        self.assertEqual(m["2025-12"], {"cbr": 9.0, "tbill_91": None})
+        self.assertEqual(deposits.profits_cbr(lambda sql: 1 / 0), {})
+
     def test_market_rates_join_the_trend_by_month(self):
         trend = pd.DataFrame({"Month End": [D(2026, 10, 31), D(2026, 11, 30)]})
         t = deposits.with_market_rates(trend, {"2026-11": {"cbr": 9.5, "tbill_91": None}})
@@ -268,6 +278,40 @@ class SheetTests(TestCase):
 
 
 class AutoRefreshTests(TestCase):
+
+    def setUp(self):
+        # no lake in tests: the dates are unknown unless a test sets them
+        p = mock.patch.object(lake, "lake_latest", return_value=None)
+        self.latest = p.start()
+        self.addCleanup(p.stop)
+
+    def test_a_newer_day_in_the_lake_recomputes(self):
+        dates = {"loans": "2026-12-15", "deposits": "2026-11-30", "treasury": "2026-09-30"}
+        self.latest.return_value = {"dates": dates}
+        for kind in (AlmRun.DEPOSITS, AlmRun.PORTFOLIO, AlmRun.RESTRUCTURED):
+            params = {"lake": lake.input_key(kind, dates)}
+            if kind != AlmRun.DEPOSITS:
+                params.update(lake.source_params())
+            AlmRun.objects.create(kind=kind, status=AlmRun.DONE, params=params)
+        with mock.patch.object(lake, "start") as start:
+            self.assertIsNone(lake.auto_refresh())                     # everything read today's day
+            start.assert_not_called()
+        self.latest.return_value = {"dates": {**dates, "loans": "2026-12-16"}}
+        with mock.patch.object(lake, "start"):
+            self.assertEqual(lake.auto_refresh(), AlmRun.PORTFOLIO)     # deposits did not move
+        self.latest.return_value = {"dates": dates}
+        MarketRate.objects.create(month=D(2026, 11, 1), cbr=9.5)
+        with mock.patch.object(lake, "start"):
+            self.assertEqual(lake.auto_refresh(), AlmRun.DEPOSITS)      # a typed rate is an input
+
+    def test_lake_dates_and_input_keys(self):
+        f = lambda sql: pd.DataFrame({"loans": [D(2026, 12, 15)], "deposits": [D(2026, 11, 30)],  # noqa: E731
+                                      "treasury": [None]})
+        dates = lake.read_lake_dates(f)
+        self.assertEqual(dates, {"loans": "2026-12-15", "deposits": "2026-11-30", "treasury": None})
+        self.assertEqual(lake.input_key(AlmRun.PORTFOLIO, dates), "loans 2026-12-15")
+        self.assertTrue(lake.input_key(AlmRun.DEPOSITS, dates).startswith("deposits 2026-11-30 treasury None typed 0"))
+        self.assertIsNone(lake.input_key(AlmRun.PORTFOLIO, None))
 
     def test_one_run_at_a_time_and_a_new_listing_is_due(self):
         with mock.patch.object(lake, "start") as start:

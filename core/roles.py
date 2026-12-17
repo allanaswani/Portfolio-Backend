@@ -156,6 +156,11 @@ NEW_ROLES = (
     # and the restructured-loans vintage (apps/credit_alm). Administrators
     # see it; anybody else once an administrator puts them in this group.
     "credit_alm",
+    # Asset Finance desk (Dec 2026): the asset-finance book, arrears, iApply
+    # pipeline and financed assets, read live (apps/asset_finance).
+    # Administrators see it; anybody else once an administrator puts them in
+    # this group.
+    "asset_finance",
 )
 
 NEW_ROLE_DESCRIPTIONS = {
@@ -166,6 +171,8 @@ NEW_ROLE_DESCRIPTIONS = {
     "credit_alm": "Credit / ALM analytics — deposit behaviour (core, behavioural maturity, "
                   "TD rollover and run-off), portfolio vintage and restructured-loans vintage; "
                   "uploads Credit's restructured listing and enters market rates.",
+    "asset_finance": "Asset Finance desk — the asset-finance book, arrears by bucket, branch and "
+                     "collector, the iApply pipeline and the assets financed, read live.",
     "exco_initiatives":"EXCO initiatives — regular user.",
     "exco_initiatives_admin": "EXCO initiatives — administrator.",
     "hfdi_officer": "HFDI module — officer (read-only dashboard).",
@@ -273,6 +280,8 @@ ROLE_TO_TIER = {
     "large_cash_viewer": ROLE_OFFICER,
     # Gated on the group NAME, not the tier - this only decides the badge.
     "credit_alm": ROLE_OFFICER,
+    # Gated on the group NAME, not the tier - this only decides the badge.
+    "asset_finance": ROLE_OFFICER,
 }
 
 # Backward-compatible alias (older imports referenced this name).

@@ -974,18 +974,69 @@ def treasury_rates(fetch):
     return out
 
 
-def merged_rates(typed, treasury):
-    """Typed rates win; the Treasury file fills a T-bill left blank."""
+#: The CBR as core banking applies it. Since December 2025 the bank prices its
+#: risk-based loans off a Profits base rate named "CBR-RBCP BASE ..." (BRATE
+#: 40032, "CBR-RBCP BASE FEB 2026 8.75%" when checked on 17 Dec 2026); every
+#: loan on it carries the base's value in eom_loans.base_spread, day by day:
+#: 9.25 on 11 Dec 2025, 9.00 from 22 Dec 2025, 8.75 from 19 Feb 2026. A month's
+#: CBR is the value on its last snapshot day, and only when every loan on such
+#: a base agrees that day. Before December 2025 no base followed the CBR
+#: (40004 stopped at 9.0/9.5 after 2019, 40006 moved to the bank's own rates),
+#: so those months stay as typed.
+PROFITS_CBR_SQL = """
+WITH b AS (
+    SELECT DISTINCT CAST(serial_num AS INTEGER) AS code
+    FROM delta.gold_db.generic_detail
+    WHERE TRIM(fk_generic_headpar) = 'BRATE' AND UPPER(TRIM(description)) LIKE 'CBR-RBCP%'
+),
+d AS (
+    SELECT l.eom_date, MIN(l.base_spread) AS lo, MAX(l.base_spread) AS hi, COUNT(*) AS loans
+    FROM delta.gold_db.eom_loans l
+    JOIN b ON b.code = CAST(l.fk_base_ratefk_gd AS INTEGER)
+    WHERE l.partition_year >= 2025 AND l.lc_gross_total > 0
+    GROUP BY l.eom_date
+)
+SELECT date_format(eom_date, '%Y-%m') AS month, max(eom_date) AS as_of,
+       max_by(lo, eom_date) AS lo, max_by(hi, eom_date) AS hi, max_by(loans, eom_date) AS loans
+FROM d
+GROUP BY 1
+"""
+
+
+def profits_cbr(fetch):
+    """{"YYYY-MM": CBR in %} from core banking's CBR-linked base; {} if unreadable."""
+    try:
+        t = fetch(PROFITS_CBR_SQL)
+    except Exception:  # noqa: BLE001 - an extra source, never the run
+        return {}
+    out = {}
+    for _, r in t.iterrows():
+        lo, hi = r["lo"], r["hi"]
+        if lo is None or hi is None or pd.isna(lo) or pd.isna(hi) or float(lo) != float(hi):
+            continue
+        out[str(r["month"])] = round(float(hi), 3)
+    return dict(sorted(out.items()))
+
+
+def merged_rates(typed, treasury, cbr=None):
+    """Typed rates win; the Treasury file fills a T-bill left blank, core
+    banking a CBR left blank."""
     out = {k: dict(v) for k, v in (typed or {}).items()}
     for month, tb in treasury.items():
         row = out.setdefault(month, {"cbr": None, "tbill_91": None})
         if row.get("tbill_91") is None:
             row["tbill_91"] = tb
+    for month, rate in (cbr or {}).items():
+        row = out.setdefault(month, {"cbr": None, "tbill_91": None})
+        if row.get("cbr") is None:
+            row["cbr"] = rate
     return out
 
 
 def run(fetch, months=60, rates=None):
     treasury = treasury_rates(fetch)
-    result = build(load(fetch, months), rates=merged_rates(rates, treasury))
+    cbr = profits_cbr(fetch)
+    result = build(load(fetch, months), rates=merged_rates(rates, treasury, cbr))
     result["meta"]["treasury_91d"] = treasury
+    result["meta"]["profits_cbr"] = cbr
     return result
