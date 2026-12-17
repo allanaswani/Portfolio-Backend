@@ -720,6 +720,7 @@ class AffordableHousingApplicationCSVUploadView(AmendingCsvUploadView):
     # to reassign assisted_by for a specific application_id on the next upload.
     ASSISTED_BY_OVERRIDES = {
         "AH-6JNXXXV6": "Stephen Mwenda Mitabari",
+        "AH-LD24NW5L": "Stephen Mwenda Mitabari", # Email approval Dec 09 2026
         "AH-YJ3Z7DXQ": "Juspher Muriithi",
         "AH-4ZZ259Y4": "Doreen ntiritu", # Email approval Nov 12 2026
     }
