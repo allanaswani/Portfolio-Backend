@@ -91,3 +91,31 @@ class EtlScoresTests(TestCase):
         # A month the ETL has not computed falls back to a loaded dashboard.
         save(read(dashboard()), "dashboard.xlsx", "test")
         self.assertEqual(score(datetime.date(2026, 9, 30), code="DN3998"), 0.775)
+
+    def test_the_live_card_reads_the_running_month(self):
+        """The ETL rewrites the running month every morning; the live card
+        read only the closed month (17 Dec 2026, MG3929 showed November)."""
+        from django.db import connection
+
+        from .live_scorecard import last_closed_month_end, live_actuals
+
+        today = datetime.date.today()
+        closed = last_closed_month_end(today).replace(day=1)
+        with connection.cursor() as cur:
+            cur.execute("""CREATE TABLE IF NOT EXISTS weighted_tat_scores (
+                report_month date, kind varchar(10), key varchar(60), weighted_score double precision)""")
+            cur.execute("INSERT INTO weighted_tat_scores VALUES (%s, 'person', 'MG3929', 0.525), "
+                        "(%s, 'person', 'MG3929', 0.23), (%s, 'person', 'NB1', 0.4)",
+                        [today.replace(day=1), closed, closed])
+
+        live = live_actuals("MG3929", wanted={"weighted_tat"})["weighted_tat"]
+        self.assertEqual(live["value"], 0.525)
+        self.assertEqual(live["as_at"], today)
+        self.assertIn("to date", live["as_at_label"])
+        # A named month keeps its own month.
+        named = live_actuals("MG3929", wanted={"weighted_tat"},
+                             as_at=last_closed_month_end(today))["weighted_tat"]
+        self.assertEqual(named["value"], 0.23)
+        # Nothing for the running month yet: the closed month, as before.
+        before = live_actuals("NB1", wanted={"weighted_tat"})["weighted_tat"]
+        self.assertEqual(before["value"], 0.4)

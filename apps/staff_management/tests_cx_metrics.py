@@ -405,6 +405,52 @@ class TheCardReadsThemTests(TestCase):
                           "like one")
         self.assertIn("full marks", coverage["as_at"].lower())
 
+    def test_an_rm_the_survey_missed_takes_the_branch_average(self):
+        """MG3929, 17 Dec 2026: not in the Q3 survey, so both lines read the
+        mean of the RMs CX surveyed on the same roster branch."""
+        BranchEmployeeDmcData.objects.create(
+            staff_pf_number=1, staff_name="Anne One", sales_code="AO1",
+            staff_role="PB RM", staff_branch="Nairobi", active=1)
+        BranchEmployeeDmcData.objects.create(
+            staff_pf_number=2, staff_name="Ben Two", sales_code="BT2",
+            staff_role="PB RM", staff_branch="Nairobi", active=1)
+        BranchEmployeeDmcData.objects.create(
+            staff_pf_number=3, staff_name="Cal Elsewhere", sales_code="CE3",
+            staff_role="PB RM", staff_branch="Thika", active=1)
+        row = {"period": "2026-Q2", "full_marks": False, "note": "", "source": ""}
+        cx_metrics.save([
+            dict(row, rm_name="Anne One", sales_code="AO1", contactability=0.6, csat=0.5),
+            dict(row, rm_name="Ben Two", sales_code="BT2", contactability=0.8, csat=None),
+            dict(row, rm_name="Cal Elsewhere", sales_code="CE3", contactability=0.1, csat=0.1),
+        ], [], who="cx")
+
+        found = self.read()
+        coverage, nps = found["cx_contactability"], found["cx_csat"]
+        self.assertAlmostEqual(coverage["value"], 0.7)
+        self.assertIn("Nairobi average", coverage["as_at_label"])
+        self.assertIn("2 RMs", coverage["as_at_label"])
+        self.assertAlmostEqual(nps["value"], 0.5,
+                               msg="Ben has no CSAT, so only Anne counts")
+        self.assertIn("1 RM surveyed", nps["as_at_label"])
+
+    def test_no_one_surveyed_on_the_branch_stays_blank(self):
+        BranchEmployeeDmcData.objects.create(
+            staff_pf_number=3, staff_name="Cal Elsewhere", sales_code="CE3",
+            staff_role="PB RM", staff_branch="Thika", active=1)
+        cx_metrics.save([
+            {"period": "2026-Q2", "rm_name": "Cal Elsewhere", "sales_code": "CE3",
+             "contactability": 0.9, "csat": 0.9, "full_marks": False,
+             "note": "", "source": ""}], [], who="cx")
+        coverage = self.read()["cx_contactability"]
+        self.assertIsNone(coverage["value"])
+        self.assertIn("nobody CX surveyed is on your branch", coverage["problem"])
+
+    def read(self):
+        from .live_scorecard import live_actuals
+
+        return live_actuals(self.CODE, branch="Nairobi",
+                            wanted={"cx_contactability", "cx_csat"})
+
     def test_a_period_with_the_rm_but_no_figure_is_not_a_zero(self):
         cx_metrics.save([
             {"period": "2026-Q2", "rm_name": "Vincent Ogare",

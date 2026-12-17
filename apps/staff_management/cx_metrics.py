@@ -395,6 +395,55 @@ def commercial_average(period):
     return sum(figures.values()) / len(figures), len(figures), len(codes)
 
 
+def branch_average(period, brn_code="", branch=""):
+    """The branch's CX figures for an RM CX did not survey → dict or None.
+
+    Asked 17 Dec 2026 for MG3929 (Michael Gitonga, PB ARM, Buruburu), whom the
+    Q3 survey does not hold: "for nps use that of the branch that he is in".
+    The branch is the roster's (branch_employee_dmc_data, brn_code first,
+    else the branch name); its figure is the mean over the RMs on that branch
+    CX gave a figure for in ``period``. A "give full marks" RM has no figure,
+    so is not counted as 100% or as 0.
+
+    ``{"contactability", "csat", "contact_n", "csat_n", "names"}``, or None
+    when the branch has nobody CX surveyed.
+    """
+    from .models import BranchEmployeeDmcData, CxRmMetric
+
+    def fold(text):
+        return " ".join(str(text or "").upper().replace(" BRANCH", "").split())
+
+    want_code = str(brn_code or "").strip()
+    want_name = fold(branch)
+    if not (want_code or want_name):
+        return None
+    codes = set()
+    for code, b_code, b_name in BranchEmployeeDmcData.objects.values_list(
+            "sales_code", "brn_code", "staff_branch"):
+        same = (str(b_code) == want_code if want_code and b_code is not None
+                else bool(want_name) and fold(b_name) == want_name)
+        if same and (code or "").strip():
+            codes.add(code.strip().upper())
+    if not codes:
+        return None
+    rows = {}
+    # Oldest first, so a corrected row for the same RM replaces the earlier one.
+    for row in CxRmMetric.objects.filter(period=period).order_by("updated_at"):
+        code = (row.sales_code or "").strip().upper()
+        if code in codes:
+            rows[code] = row
+    contact = [r.contactability for r in rows.values() if r.contactability is not None]
+    csat = [r.csat for r in rows.values() if r.csat is not None]
+    if not (contact or csat):
+        return None
+    return {
+        "contactability": sum(contact) / len(contact) if contact else None,
+        "csat": sum(csat) / len(csat) if csat else None,
+        "contact_n": len(contact), "csat_n": len(csat),
+        "names": sorted(r.rm_name.strip() for r in rows.values()),
+    }
+
+
 def coverage(period=None):
     """How much of the roster CX have figures for, and what is unmatched.
 

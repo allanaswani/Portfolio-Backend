@@ -2626,6 +2626,16 @@ def live_actuals(sales_code, staff_name="", staff_pf="", branch="",
     def weighted():
         from . import weighted_tat
 
+        if not as_at:
+            # The live card: the ETL rewrites the running month every
+            # morning, so read it rather than stopping at the closed month
+            # (asked 17 Dec 2026 - "they should read live").
+            running = datetime.date.today()
+            found = weighted_tat.from_etl(running, code=sales_code)
+            if found is not None:
+                return _figure(found, running, (
+                    f"Weighted TAT Dashboard, {running:%B %Y} to date "
+                    f"({running.day} {running:%b %Y})"))
         found = weighted_tat.score(monthly, code=sales_code)
         if found is None:
             return _figure(None, problem=(
@@ -2768,6 +2778,25 @@ def live_actuals(sales_code, staff_name="", staff_pf="", branch="",
         # ``at``.
         period = cx_metrics.latest_period(as_at=as_at)
         row = cx_metrics.for_rm(sales_code, period) if period else None
+        if row is None and period:
+            # Not surveyed: the branch's figure, as asked 17 Dec 2026.
+            avg = cx_metrics.branch_average(period, brn_code=brn_code,
+                                            branch=branch)
+            if avg is not None:
+                at = cx_period_end(period)
+                where = (branch or "your branch").title()
+                out_ = {}
+                for key, field, n in (("cx_contactability", "contactability", "contact_n"),
+                                      ("cx_csat", "csat", "csat_n")):
+                    label = (f"{where} average, CX survey {period} ({avg[n]} RM"
+                             f"{'' if avg[n] == 1 else 's'} surveyed there; "
+                             f"CX did not survey you)")
+                    out_[key] = _figure(
+                        avg[field], at, label,
+                        problem=None if avg[field] is not None else
+                        f"CX survey {period} has no {field} figure for anyone "
+                        f"at {where}")
+                return out_
         if row is None:
             if not period:
                 why = ("the CX team have not loaded a survey period yet. "
@@ -2778,11 +2807,12 @@ def live_actuals(sales_code, staff_name="", staff_pf="", branch="",
                        f"{(as_at or datetime.date.today()):%b %Y}, so this "
                        f"card's period has none to read.")
             else:
-                why = (f"the CX survey for {period} does not include you. CX "
-                       f"key their return on the RM's NAME, so this is either "
-                       f"an RM they did not survey or a name spelt "
-                       f"differently from the roster - the Customer "
-                       f"experience screen names both.")
+                why = (f"the CX survey for {period} does not include you, and "
+                       f"nobody CX surveyed is on your branch to take its "
+                       f"average from. CX key their return on the RM's NAME, "
+                       f"so this is either an RM they did not survey or a "
+                       f"name spelt differently from the roster - the "
+                       f"Customer experience screen names both.")
             return {"cx_contactability": _figure(None, problem=why),
                     "cx_csat": _figure(None, problem=why)}
 
