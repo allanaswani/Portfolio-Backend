@@ -722,6 +722,7 @@ class AffordableHousingApplicationCSVUploadView(AmendingCsvUploadView):
         "AH-6JNXXXV6": "Stephen Mwenda Mitabari",
         "AH-LD24NW5L": "Stephen Mwenda Mitabari", # Email approval Dec 09 2026
         "AH-YJ3Z7DXQ": "Juspher Muriithi",
+        "AMH-9P4W6YG9": "Juspher Muriithi", # Email approval Dec 18 2026
         "AH-4ZZ259Y4": "Doreen ntiritu", # Email approval Nov 12 2026
     }
 
