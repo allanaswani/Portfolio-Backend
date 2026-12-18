@@ -35,6 +35,7 @@ class Command(BaseCommand):
     def add_arguments(self, parser):
         parser.add_argument("--codes", required=True, help="comma-separated codes, e.g. CM4115,CO4115")
         parser.add_argument("--apps", default="", help="comma-separated iApply application ids")
+        parser.add_argument("--name", default="", help='seller name for insurance_policies, e.g. "terry simpson"')
 
     def handle(self, *args, **opts):
         codes = [c.strip().upper().replace(" ", "") for c in opts["codes"].split(",") if c.strip()]
@@ -62,6 +63,34 @@ class Command(BaseCommand):
                     continue
                 for v, n in found:
                     w(f"  {t}.{c} = {v}: {n} row(s)")
+
+        # The bancassurance report's table names its code column plain
+        # ``code`` and also carries the seller's NAME, so neither is matched
+        # above (Terry Simpson TS3966, 18 Dec 2026). Read it directly.
+        w("")
+        w("== insurance_policies (the bancassurance report's table), by code"
+          + (f" or sales_person like {opts['name']!r}" if opts["name"] else "") + " ==")
+        words = [x for x in (opts["name"] or "").upper().split() if x]
+        cond = "UPPER(REPLACE(TRIM(code::text), ' ', '')) = ANY(%s)"
+        params = [codes]
+        if words:
+            cond += " OR (" + " AND ".join(["UPPER(sales_person::text) LIKE %s"] * len(words)) + ")"
+            params += [f"%{x}%" for x in words]
+        try:
+            found = _rows(
+                f"SELECT year::text, code::text, sales_person::text, underwriter::text, "
+                f"COUNT(*), COUNT(*) FILTER (WHERE CASE WHEN TRIM(COALESCE(paid::text, '')) "
+                f"~ '^-?[0-9]*[.]?[0-9]+$' THEN TRIM(paid::text)::numeric > 0 ELSE false END) "
+                f"FROM insurance_policies WHERE {cond} GROUP BY 1, 2, 3, 4 ORDER BY 1, 2, 3, 4",
+                params)
+        except Exception as exc:  # noqa: BLE001 - say it and go on
+            w(f"  not readable: {type(exc).__name__}: {exc}")
+            found = None
+        if found is not None and not found:
+            w("  no policy under these codes" + (" or this name" if words else ""))
+        for year, code, person, under, n, paid in found or []:
+            w(f"  {year} | code {code!r} | {person} | {under}: {n} polic"
+              f"{'y' if n == 1 else 'ies'}, {paid} paid")
 
         if not apps:
             return
