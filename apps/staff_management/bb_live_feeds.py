@@ -466,6 +466,24 @@ def _trade(year, month, timeout_ms):
     return out
 
 
+def banca_part(product, underwriter):
+    """bancassurance_report.py's kind for one policy: "vic_life",
+    "vic_non_life", "non_vic" or None (product not in its list). VIC is
+    underwriter Britam / Britam Life only (report lines 494, 524-527)."""
+    from .bb_banca_products import PRODUCTS
+
+    vic, life = PRODUCTS.get(product, (None, None))
+    if underwriter == "BRITAM":
+        underwriter = "Britam"
+    if underwriter in ("Britam", "Britam Life"):
+        vic = "vic"
+    elif vic == "vic":
+        vic = "non-vic"
+    return ("vic_life" if vic == "vic" and life == "life" else
+            "vic_non_life" if vic == "vic" and life == "non-life" else
+            "non_vic" if vic == "non-vic" else None)
+
+
 def _banca_policies(year, month, timeout_ms, as_at=None):
     """bancassurance_report.py's policies → (branch, code, part, value):
     paid premiums, policies started this year up to ``month``, each with
@@ -473,8 +491,6 @@ def _banca_policies(year, month, timeout_ms, as_at=None):
     the report date the accrued policies are spread to (the month's end
     when None). ``code`` is the seller's code as the report keys it: the
     policy's code with its spaces taken out."""
-    from .bb_banca_products import PRODUCTS
-
     rows = _rows("""
         WITH cte AS (
             SELECT *, ROW_NUMBER() OVER (
@@ -495,16 +511,7 @@ def _banca_policies(year, month, timeout_ms, as_at=None):
         if not isinstance(started, datetime.date) or started.year != year \
                 or started.month > month or insured in BANCA_EXCLUDED:
             continue
-        vic, life = PRODUCTS.get(product, (None, None))
-        if underwriter == "BRITAM":
-            underwriter = "Britam"
-        if underwriter in ("Britam", "Britam Life"):
-            vic = "vic"
-        elif vic == "vic":
-            vic = "non-vic"
-        part = ("vic_life" if vic == "vic" and life == "life" else
-                "vic_non_life" if vic == "vic" and life == "non-life" else
-                "non_vic" if vic == "non-vic" else None)
+        part = banca_part(product, underwriter)
         value = float(int(float(paid or 0)))
         if insured in BANCA_ACCRUED:
             start = started.month
