@@ -2,16 +2,14 @@
 (branch_employee_dmc_data).
 
     manage.py set_sales_staff_row CO4115 --role "MORTGAGE ARM"
-    manage.py set_sales_staff_row DSR421 --active 0
     manage.py set_sales_staff_row CO4115 --role "MORTGAGE ARM" --apply
 
 Asked 21 Dec 2026 for Claudine Odhiambo: CO4115 carried "MORTGAGE BUSINESS
 ARM", which no report's Mortgage ARM tab selects (they select staff_role ==
-"MORTGAGE ARM"), and her former DSR421 row was still active as SME DSR, Head
-Office. The reports read only active = 1 rows, so --active 0 retires a row
-without deleting it. Targets, start date and the DSR seller-code allocation
-are not touched: iApply and policy sales under the old code still link to
-the person by PF.
+"MORTGAGE ARM"). Her former DSR421 row stays ACTIVE: the reports read only
+active = 1 rows, and a retired DSR row takes that code's January-August sales
+out of the reports' DSR totals. --active 0 is for a code that never sold.
+Targets, start date and the DSR seller-code allocation are not touched.
 
 Each change stays in the table's history (simple_history). Without --apply it
 prints what it would change and changes nothing.
