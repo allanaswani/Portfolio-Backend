@@ -6,8 +6,8 @@ The desk's New Customers figure is that report's new_customers_value_table:
 count ``accounts.opened_by`` - 104 against the desk's 86 for one RM on the
 September 2026 proof. This follows the report:
 
-1. ``select * from daily_sales_accounts_with_cto where acc_open_date >= the year``,
-   columns lower-cased and the report's renames (dec_23_bal, curr_24_bal,
+1. ``select * from daily_sales_accounts_with_cto where acc_open_date >= the year``
+   in the report's order (:data:`REPORT_ORDER`), columns lower-cased and the report's renames (dec_23_bal, curr_24_bal,
    total_account_before_2024);
 2. spaces out of ``sale_code`` and its four hand corrections;
 3. STAFF and INTERNAL ACCOUNTS segments out; blanks to 0;
@@ -33,16 +33,26 @@ RENAMES = {"dec_23_bal": "prev_year_dec_bal", "curr_24_bal": "current_year_bal",
 #: zero_out_return_salespersons_in_same_role: these codes' months up to June are nought.
 ZEROED_TO_JUNE = {"DSR309"}
 
+#: The order weighted_sales_daily_report.py reads the table in
+#: (sales_accounts_with_cto_map, line 3606), which decides each customer's FIRST
+#: row in step 5: earliest account, then the highest balance, then ACTIVE before
+#: BLOCKED before CLOSED. This was ``ORDER BY ctid``, which made a customer's
+#: closed or empty account their first row where the report picks a funded active
+#: one (Eunice Mumbua EM3579, Dec 2026: 10 customers lost as "first account closed").
+REPORT_ORDER = ("ORDER BY acc_open_date ASC, bal DESC, "
+                "CASE WHEN account_status = 'ACTIVE' THEN 1 "
+                "WHEN account_status = 'BLOCKED' THEN 2 "
+                "WHEN account_status = 'CLOSED' THEN 3 ELSE 4 END ASC")
+
 
 def _rows(year, timeout_ms):
     from django.db import connection, transaction
 
     with transaction.atomic(), connection.cursor() as cur:
         cur.execute(f"SET LOCAL statement_timeout = {_limit(timeout_ms)}")
-        # ctid: the table's own order, which is the order the report's unordered
-        # select returns it in, and step 5 keeps a customer's first row.
+        # The report's own order, so step 5 keeps the same first row it does.
         cur.execute("SELECT * FROM daily_sales_accounts_with_cto "
-                    "WHERE acc_open_date >= %s ORDER BY ctid",
+                    "WHERE acc_open_date >= %s " + REPORT_ORDER,
                     [datetime.date(year, 1, 1)])
         names = [d[0] for d in cur.description]
         return names, cur.fetchall()

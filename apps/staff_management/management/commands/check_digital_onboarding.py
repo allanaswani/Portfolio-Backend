@@ -82,14 +82,14 @@ def weighted_candidates(year, out):
     import pandas as pd
 
     from apps.staff_management.weighted_sales_new_customers import (
-        RENAMES, SALE_CODE_FIXES)
+        RENAMES, REPORT_ORDER, SALE_CODE_FIXES)
 
     start, end = datetime.date(year, 1, 1), datetime.date(year + 1, 1, 1)
     with connection.cursor() as cur:
         cur.execute(BASE + "SELECT cust_id, registered FROM reg", {})
         reg = {int(c): r for c, r in cur.fetchall() if c is not None and r is not None}
         cur.execute("SELECT * FROM daily_sales_accounts_with_cto "
-                    "WHERE acc_open_date >= %s ORDER BY ctid", [start])
+                    "WHERE acc_open_date >= %s " + REPORT_ORDER, [start])
         names = [d[0] for d in cur.description]
         df = pd.DataFrame(cur.fetchall(), columns=names)
     df.columns = [str(c).lower() for c in df.columns]
