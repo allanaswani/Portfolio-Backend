@@ -1157,3 +1157,114 @@ class ProrationView(APIView):
                      getattr(request.user, "username", ""))
         cache.delete(wc.PRORATION)
         return Response({"removed": ident, "months_recomputed": wc.rescore(code)})
+
+
+PROPERTY_KINDS = {"auction": "Auction sale", "facilitated": "Facilitated / referred sale",
+                  "other": "Other sale not on the CRM or Boma Yangu"}
+
+
+@extend_schema(tags=[_TAG])
+class PropertySaleEntryView(APIView):
+    """Property sales no feed carries - an auction sale, a plot a branch
+    person facilitated for HFCB-Properties - credited to the person's
+    property line (number and value of property) and to their branch
+    manager's. The CRM units and Boma Yangu applications still count as
+    before; this adds what neither holds (Dec 2026: Hannah Muthoni's
+    Karuku Court auction sale, Charline Audrey's Bongo Gardens plot 95).
+
+    GET lists them. POST {sales_code, property, buyer, date (YYYY-MM-DD),
+    amount, kind, note} adds one. DELETE ?sales_code=&id= removes one.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        from apps.staff_management import workbook_cards as wc
+        from apps.staff_management.live_scorecard import PROPERTY_ENTRIES
+
+        if not (may_load(request.user) or is_admin_viewer(request.user)):
+            return Response({"detail": "Only an administrator can see these."}, status=403)
+        stored = wc.saved(PROPERTY_ENTRIES) or {}
+        rows = [dict(e, sales_code=code) for code, es in stored.items() for e in es or []]
+        rows.sort(key=lambda e: str(e.get("date") or ""), reverse=True)
+        return Response({"kinds": [{"kind": k, "label": v} for k, v in PROPERTY_KINDS.items()],
+                         "entries": rows})
+
+    def post(self, request):
+        import datetime
+        import uuid
+
+        from django.core.cache import cache
+
+        from apps.staff_management import workbook_cards as wc
+        from apps.staff_management.live_scorecard import (
+            PROPERTY_ENTRIES, pf_for, resolve_person, roster_row)
+
+        if not may_load(request.user):
+            return Response({"detail": "Only an administrator can enter property "
+                                       "sales."}, status=403)
+        data = request.data
+        code = str(data.get("sales_code") or "").replace(" ", "").upper()
+        person = resolve_person(code) if code else None
+        if person is None:
+            return Response({"sales_code": f"{code or 'No code'} is on no roster."},
+                            status=400)
+        prop = " ".join(str(data.get("property") or "").split())[:300]
+        if not prop:
+            return Response({"property": "Name the property."}, status=400)
+        try:
+            sold = datetime.date.fromisoformat(str(data.get("date") or "")[:10])
+        except ValueError:
+            return Response({"date": "The sale date is YYYY-MM-DD."}, status=400)
+        if sold > datetime.date.today():
+            return Response({"date": "The sale date is in the future."}, status=400)
+        try:
+            amount = float(str(data.get("amount") or "").replace(",", ""))
+        except ValueError:
+            amount = 0.0
+        if amount <= 0:
+            return Response({"amount": "Give the sale amount in KSh."}, status=400)
+        kind = str(data.get("kind") or "other")
+        if kind not in PROPERTY_KINDS:
+            return Response({"kind": "Choose one of: " + ", ".join(PROPERTY_KINDS)},
+                            status=400)
+        stored = dict(wc.saved(PROPERTY_ENTRIES) or {})
+        for e in stored.get(code) or []:
+            if (e.get("date") == sold.isoformat()
+                    and " ".join(str(e.get("property") or "").split()).lower() == prop.lower()):
+                return Response({"detail": "This sale is already entered for "
+                                           f"{person.name}."}, status=400)
+        entry = {"id": uuid.uuid4().hex[:8], "property": prop,
+                 "buyer": " ".join(str(data.get("buyer") or "").split())[:200],
+                 "date": sold.isoformat(), "amount": amount, "kind": kind,
+                 "note": str(data.get("note") or "")[:300],
+                 "name": person.name, "branch": person.branch or "",
+                 "pf": str(pf_for(code, roster_row(code)) or ""),
+                 "by": getattr(request.user, "username", ""),
+                 "at": datetime.datetime.now().isoformat(timespec="seconds")}
+        stored[code] = list(stored.get(code) or []) + [entry]
+        wc.save_file(PROPERTY_ENTRIES, stored, "property_sales",
+                     getattr(request.user, "username", ""))
+        cache.delete(PROPERTY_ENTRIES)
+        return Response({"entry": dict(entry, sales_code=code)}, status=201)
+
+    def delete(self, request):
+        from django.core.cache import cache
+
+        from apps.staff_management import workbook_cards as wc
+        from apps.staff_management.live_scorecard import PROPERTY_ENTRIES
+
+        if not may_load(request.user):
+            return Response({"detail": "Only an administrator can remove these."},
+                            status=403)
+        code = str(request.query_params.get("sales_code") or "").replace(" ", "").upper()
+        ident = str(request.query_params.get("id") or "")
+        stored = dict(wc.saved(PROPERTY_ENTRIES) or {})
+        rows = [e for e in stored.get(code) or [] if e.get("id") != ident]
+        if len(rows) == len(stored.get(code) or []):
+            return Response({"detail": "No such entry."}, status=404)
+        stored[code] = rows
+        wc.save_file(PROPERTY_ENTRIES, stored, "property_sales",
+                     getattr(request.user, "username", ""))
+        cache.delete(PROPERTY_ENTRIES)
+        return Response({"removed": ident})
