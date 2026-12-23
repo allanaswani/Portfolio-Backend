@@ -1468,9 +1468,19 @@ AFH_BANK_SUBSIDIARY = {"HFC", "HFCB LIMITED"}
 
 
 def _afh_branch_key(text):
-    """'River Road', 'Riverroad', 'RIVER ROAD BRANCH' -> 'RIVERROAD'."""
+    """'River Road', 'Riverroad', 'RIVER ROAD BRANCH' -> 'RIVERROAD'.
+
+    A branch's other spellings fold to one key through the aliases the branch
+    feeds already use (bb_live_feeds.TEMPLATE_BRANCH / PLACE_ALIAS): the BM
+    workbook's 'Harambee' and the mapping's 'Harambee Avenue Branch' are the
+    report's 'Harambee Ave' (Anthony Ombati AMO1009, Dec 2026: the AFH report
+    showed 4 for Harambee Ave and his card 0); Sameer Park, TRM likewise."""
+    from .bb_live_feeds import PLACE_ALIAS, TEMPLATE_BRANCH
+
     text = re.sub(r"\bbranch\b", " ", str(text or ""), flags=re.I)
-    return re.sub(r"[^A-Z]", "", text.upper())
+    key = re.sub(r"[^a-z]", "", text.lower())
+    key = TEMPLATE_BRANCH.get(key, key)
+    return PLACE_ALIAS.get(key, key).upper()
 
 
 def _afh_counted_applications(year, up_to=None, with_dates=False):
