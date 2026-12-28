@@ -162,7 +162,10 @@ def build(cur, cap):
     periods = [r for r in chk if r["gl_code"] == "ALL"]
     differing = [{"period": r["period"], "gl": r["gl_code"], "currency_id": r["currency_id"],
                   "profits": _f(r["profits"]), "lake": _f(r["lake"]), "diff": _f(r["diff"])}
-                 for r in chk if r["gl_code"] != "ALL" and r["gl_code"] in line_gls]
+                 for r in chk if r["gl_code"] != "ALL" and r["gl_code"] in line_gls and r["note"] == "differs"]
+    # Consecutive TB dates that differ day by day but agree GL by GL combined (the ETL's offset rule).
+    offsets = sorted({r["note"][len("agrees over "):-len(" combined")] for r in periods
+                      if (r["note"] or "").startswith("agrees over ")})
 
     unmapped = _rows(
         cur, "SELECT d.gl_code, MAX(g.gl_name) AS gl_name, SUM(COALESCE(d.amount_kes, d.amount)) AS mtd "
@@ -185,6 +188,6 @@ def build(cur, cap):
         "daily": daily,
         "drivers": drivers,
         "checks": {"periods": len(periods), "agree": sum(1 for r in periods if r["note"] == "agree"),
-                   "differing": differing},
+                   "differing": differing, "offsets": offsets},
         "unmapped": [{"gl": r["gl_code"], "gl_name": r["gl_name"], "mtd": _f(r["mtd"])} for r in unmapped],
     }
