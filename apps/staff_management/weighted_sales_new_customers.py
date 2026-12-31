@@ -220,6 +220,95 @@ def focus_accounts_by_seller(as_at, timeout_ms=120_000):
     return cached(f"weighted_focus_accounts:{as_at.year}-{as_at.month:02d}", compute)
 
 
+# ── Qualified new customers (turnover floor, > 2 active products) ────────────
+#: The lines that count only SOME new customers: "New Customer (Min Turnover of
+#: 10M / 50M)" and "> 2 Active Products" (Ultimate RM "New customers", BO "New
+#: Diaspora customers"). They used to read the table straight - any account
+#: under the seller's code, unfunded and closed accounts and existing customers
+#: included - so a customer with three empty accounts counted as holding three
+#: active products (Faith Muthinja FM4424, 31 Dec 2026). They now take the
+#: report's own new customers (count_by_seller: new to bank, funded, not
+#: closed, first row, by seller) and qualify those, for every card that has
+#: one of these lines.
+TURNOVER_FLOORS = {"10m": 10_000_000, "50m": 50_000_000}
+#: "> 2 Active Products": more than this many distinct active products.
+PRODUCT_FLOOR = 2
+
+
+def qualified_by_seller(frame, year, month):
+    """{SALES CODE: {"10m": n, "50m": n, "multi": n, "latest": "YYYY-MM-DD"}} for the
+    report's new customers (the same customers and seller as
+    :func:`count_by_seller`), January to ``month``.
+
+    * "10m" / "50m": the customer's credit turnover (cust_cto) at or above the
+      floor;
+    * "multi": the customer holds more than two ACTIVE products - distinct
+      prod_id over their accounts that are funded (balance or the account's
+      CTO above 0) and not CLOSED.
+    """
+    import numpy as np
+    import pandas as pd
+
+    df = frame.copy()
+    df.columns = [str(c).lower() for c in df.columns]
+    df = df.rename(columns=RENAMES)
+    df["sale_code"] = df["sale_code"].astype(str).str.replace(" ", "", regex=False)
+    df["sale_code"] = df["sale_code"].replace(SALE_CODE_FIXES)
+    df = df[(df["customer_segment"] != "STAFF")
+            & (df["customer_segment"] != "INTERNAL ACCOUNTS")]
+    df = df.fillna(0)
+    new = np.where(df["total_accounts_before_current_year"] == 0, "Y", "N")
+    funded = np.where((pd.to_numeric(df["cust_cto"], errors="coerce").fillna(0) > 0)
+                      | (pd.to_numeric(df["current_year_bal"], errors="coerce")
+                         .fillna(0) > 0), "F", "N")
+    first = ~df["cust_cif"].duplicated()
+    opened = pd.to_datetime(df["cust_open_date"], errors="coerce")
+    keep = ((funded == "F") & (df["account_status"] != "CLOSED") & (new == "Y")
+            & first & (opened.dt.year == year) & (opened.dt.month <= month))
+
+    # Active products per customer, over all their rows in the table.
+    active = ((df["account_status"] != "CLOSED")
+              & ((pd.to_numeric(df["bal"], errors="coerce").fillna(0) > 0)
+                 | (pd.to_numeric(df["account_cto"], errors="coerce").fillna(0) > 0)))
+    products = df.loc[active].groupby("cust_cif")["prod_id"].nunique().to_dict()
+
+    out = {}
+    counted = df.loc[keep]
+    for (_, row), opened_on in zip(counted.iterrows(), opened[keep]):
+        code = str(row["sale_code"]).strip().upper()
+        if code in ZEROED_TO_JUNE and opened_on.month <= 6:
+            continue
+        slot = out.setdefault(code, {"10m": 0, "50m": 0, "multi": 0, "latest": None})
+        cto = pd.to_numeric(row["cust_cto"], errors="coerce")
+        cto = 0.0 if pd.isna(cto) else float(cto)
+        for key, floor in TURNOVER_FLOORS.items():
+            if cto >= floor:
+                slot[key] += 1
+        if products.get(row["cust_cif"], 0) > PRODUCT_FLOOR:
+            slot["multi"] += 1
+        # ISO text: the result is kept as JSON (feed_cache).
+        day = opened_on.date().isoformat()
+        if slot["latest"] is None or day > slot["latest"]:
+            slot["latest"] = day
+    return out
+
+
+def qualified_new_customers_by_seller(as_at, timeout_ms=120_000):
+    """:func:`qualified_by_seller` January to ``as_at``'s month, or None while
+    it is read in the background (see feed_cache)."""
+    from .feed_cache import cached
+
+    def compute():
+        import pandas as pd
+
+        names, rows = _rows(as_at.year, timeout_ms)
+        return qualified_by_seller(pd.DataFrame(rows, columns=names),
+                                   as_at.year, as_at.month)
+
+    return cached(f"weighted_new_customers_qualified:{as_at.year}-{as_at.month:02d}",
+                  compute)
+
+
 def _limit(ms):
     from .feed_cache import timeout
 

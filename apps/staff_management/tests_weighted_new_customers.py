@@ -62,6 +62,61 @@ class FocusAccountsTests(SimpleTestCase):
             "focus_accounts")
 
 
+class QualifiedNewCustomersTests(SimpleTestCase):
+    """Turnover 10M/50M and "> 2 Active Products" qualify the report's own new
+    customers (31 Dec 2026, Faith Muthinja FM4424: three empty accounts
+    counted as three active products)."""
+
+    @staticmethod
+    def acct(code, cif, prod, bal=0, acto=0, cto=50, status="ACTIVE", before=0,
+             opened=dt.datetime(2026, 9, 3)):
+        return dict(row(code, cif, opened, status=status, cto=cto, bal=bal, before=before),
+                    PROD_ID=prod, BAL=bal, ACCOUNT_CTO=acto)
+
+    def test_active_products_and_turnover(self):
+        from .weighted_sales_new_customers import qualified_by_seller
+
+        a = self.acct
+        frame = pd.DataFrame([
+            # 1: three funded products -> qualifies
+            a("FM4424", 1, 31400, bal=10), a("FM4424", 1, 31703, acto=5), a("FM4424", 1, 31718, bal=1),
+            # 2: three products, none funded -> not active (Osman Konchora)
+            a("FM4424", 2, 31130, cto=0), a("FM4424", 2, 31132, cto=0), a("FM4424", 2, 31718, cto=0),
+            # 3: three products, one closed -> two active, not more than two
+            a("FM4424", 3, 31400, bal=10), a("FM4424", 3, 31703, bal=10),
+            a("FM4424", 3, 31718, bal=10, status="CLOSED"),
+            # 4: existing customer with three funded products -> not new
+            a("FM4424", 4, 31400, bal=10, before=4), a("FM4424", 4, 31703, bal=10, before=4),
+            a("FM4424", 4, 31718, bal=10, before=4),
+            # 5: turnover of 60M on one product
+            a("FM4424", 5, 31400, bal=10, cto=60_000_000),
+            # 6: first account under another seller -> credited there
+            a("DSR462", 6, 31730, bal=10, cto=12_000_000), a("FM4424", 6, 31730, bal=10, cto=12_000_000),
+        ])
+        got = qualified_by_seller(frame, 2026, 12)
+        self.assertEqual({k: got["FM4424"][k] for k in ("10m", "50m", "multi")},
+                         {"10m": 1, "50m": 1, "multi": 1})
+        self.assertEqual(got["DSR462"]["10m"], 1)
+        self.assertEqual(got["FM4424"]["latest"], "2026-09-03")
+
+    def test_the_same_customers_as_the_new_customers_count(self):
+        from .weighted_sales_new_customers import qualified_by_seller
+
+        sep = dt.datetime(2026, 9, 3)
+        frame = pd.DataFrame([dict(r, PROD_ID=1, BAL=1, ACCOUNT_CTO=0) for r in [
+            row("MK 3445", 1, sep), row("MK3445", 2, sep, status="CLOSED"), row("MK3445", 2, sep),
+            row("MK3445", 3, sep, cto=0, bal=0), row("AL3116", 7, sep),
+            row("DSR309", 8, dt.datetime(2026, 5, 1))]])
+        got = qualified_by_seller(frame, 2026, 9)
+        self.assertEqual(sorted(got), sorted(count_by_seller(frame, 2026, 9)))
+
+    def test_both_greater_than_two_products_lines_read_it(self):
+        from .live_scorecard import SOURCES
+
+        for kpi in ("ultimate_rm_new_customers", "bo_new_customers"):
+            self.assertEqual(SOURCES[kpi].actual_key, "new_customers_multi_product")
+
+
 class BranchNewCustomersTests(SimpleTestCase):
     def test_by_branch_with_210_as_hurlingham(self):
         from .weighted_sales_new_customers import count_by_branch

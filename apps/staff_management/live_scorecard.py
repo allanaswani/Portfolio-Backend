@@ -488,8 +488,13 @@ _register(["bo_pl_charge"],
           Source(actual_key="loan_loss", higher_is_better=False))
 
 # New and funded accounts, off the new-account return the RM card now uses.
-_register(["bo_casa", "bo_new_customers"],
+_register(["bo_casa"],
           Source(actual_key="new_accounts", counted=True))
+# "New Diaspora customers" is "> 2 Active Products" on the desk's card, the
+# same measure as the Ultimate RM's "New customers": the qualified count, not
+# every account opened (31 Dec 2026).
+_register(["bo_new_customers"],
+          Source(actual_key="new_customers_multi_product", counted=True))
 
 # Loan turnaround, from iApply. ``bo_branch_loan_tat`` is a number of days
 # against an SLA, and lower is better; the diaspora card's Weighted_TAT line is
@@ -2623,21 +2628,32 @@ def live_actuals(sales_code, staff_name="", staff_pf="", branch="",
 
     # ── New customers, and the two turnover-qualified counts ──────────────
     def new_accounts():
-        out_ = {}
-        for key, floor in (("new_accounts", None),
-                           ("new_customers_10m", 10_000_000),
-                           ("new_customers_50m", 50_000_000)):
-            count, latest = _new_accounts_ytd(sales_code, year, floor)
-            at = latest or monthly
-            out_[key] = _figure(count, at, f"as at {at.day} {at:%b %Y}")
-
-        # New customers holding MORE THAN TWO products - the Ultimate RM
-        # line. Counted off the same feed, qualified on DISTINCT prod_id.
-        count, latest = _new_accounts_ytd(sales_code, year,
-                                          product_floor=2)
+        count, latest = _new_accounts_ytd(sales_code, year)
         at = latest or monthly
-        out_["new_customers_multi_product"] = _figure(
-            count, at, f"as at {at.day} {at:%b %Y}")
+        out_ = {"new_accounts": _figure(count, at, f"as at {at.day} {at:%b %Y}")}
+
+        # The qualified new-customer lines - turnover of 10M / 50M and
+        # "> 2 Active Products" - on the weighted sales report's own new
+        # customers (new to bank, funded, not closed, credited to the seller
+        # on the customer's first account), for every card that has them.
+        # Read straight off the table they counted unfunded and closed
+        # accounts and existing customers: three empty accounts were "three
+        # active products" (Faith Muthinja FM4424, 31 Dec 2026).
+        from . import weighted_sales_new_customers as wnc
+
+        found = wnc.qualified_new_customers_by_seller(today)
+        keys = (("new_customers_10m", "10m"), ("new_customers_50m", "50m"),
+                ("new_customers_multi_product", "multi"))
+        if found is None:
+            from .feed_cache import PREPARING
+
+            for key, _ in keys:
+                out_[key] = _figure(None, problem=PREPARING)
+            return out_
+        mine = found.get(sales_code.strip().replace(" ", "").upper()) or {}
+        label = f"weighted sales report's new customers to {today:%b %Y}"
+        for key, part in keys:
+            out_[key] = _figure(int(mine.get(part) or 0), today, label)
         return out_
 
     attempt(("new_accounts", "new_customers_10m", "new_customers_50m",
