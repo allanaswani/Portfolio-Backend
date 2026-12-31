@@ -2823,12 +2823,29 @@ def role_after_change(spec, book, holder, month):
     # Embu after it; the desk's List still had him as BOM Naivasha, and the
     # acting entry moved nothing, so October and November scored him as BOM.
     started = [e for e in entries
-               if (e.get("reason") in ("role_change", "promotion")
+               if (e.get("reason") in ("role_change", "promotion", "transfer")
                    and _ym(e.get("from")) and _ym(e["from"]) <= now)
                or (e.get("reason") == "acting" and _ym(e.get("to"))
                    and _ym(e["to"]) < now)]
     if not started:
         return None
+    latest = max(started, key=_change_month)
+    if latest.get("reason") == "transfer":
+        # A branch move in the same role: the List's role stands, and from
+        # the month of the move the card sits at the roster's branch (Anitah
+        # Onchong'a, AGO4352, Teller: the List said Buruburu, she is at Thika,
+        # 31 Dec 2026). A transfer used to move her reporting line only.
+        found = roster_roles().get(holder.sales_code)
+        if not found or not found[2] or not getattr(holder, "sheet", ""):
+            return None
+        grid = (book.get("tables") or {}).get("List") or []
+        col = spec.list_cols.get("branch")
+        list_branches = sorted({str(r[col]).strip() for r in grid[1:]
+                                if col is not None and len(r) > col and str(r[col] or "").strip()})
+        branch = _list_branch(found[2], list_branches)
+        if not branch or _branch_key(branch) == _branch_key(getattr(holder, "branch", "")):
+            return None
+        return holder.role, holder.sheet, branch
     # An entry that names the role (and branch) held from its month says it
     # itself, so a person who moved more than once in the year is scored on
     # the role of each period, not on the roster's one current role. Joseph
