@@ -1,0 +1,12 @@
+# Started by pgproxy.socket. systemd-socket-proxyd on this host has a
+# compiled-in limit of 256 connections (no flag to change it); the old host
+# carried 67 client connections on 31 Dec 2026.
+[Unit]
+Description=Forward PostgreSQL to 10.51.181.25:5432
+Requires=pgproxy.socket
+After=pgproxy.socket network-online.target
+
+[Service]
+ExecStart=/usr/lib/systemd/systemd-socket-proxyd 10.51.181.25:5432
+PrivateTmp=yes
+Restart=on-failure

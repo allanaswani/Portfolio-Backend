@@ -1,0 +1,18 @@
+# OLD host (datawarehouseworker-node1) only, AFTER its PostgreSQL is stopped
+# and the new host is promoted. Takes port 5432 so every ETL, Metabase and the
+# app containers keep connecting to 127.0.0.1:5432 / 128.2.1.25:5432 and land on
+# the new host's database (10.51.181.25). See docs/DB-MIGRATION-RUNBOOK.md.
+#
+#   cp deploy/host/pgproxy.socket deploy/host/pgproxy.service /etc/systemd/system/
+#   systemctl daemon-reload; systemctl enable --now pgproxy.socket
+#
+# Rollback: systemctl disable --now pgproxy.socket pgproxy.service, then start
+# postgresql-12 again.
+[Unit]
+Description=Forward PostgreSQL 5432 to the new database host 10.51.181.25
+
+[Socket]
+ListenStream=5432
+
+[Install]
+WantedBy=sockets.target
