@@ -2829,6 +2829,15 @@ def role_after_change(spec, book, holder, month):
                    and _ym(e["to"]) < now)]
     if not started:
         return None
+    # An entry that names the role (and branch) held from its month says it
+    # itself, so a person who moved more than once in the year is scored on
+    # the role of each period, not on the roster's one current role. Joseph
+    # Kinuthia (JKK3227): CSO Embu after acting May-Aug 2026, BOM Nyeri from
+    # December 2026 while the roster still read CSO Embu (31 Dec 2026). The
+    # latest change that has started decides.
+    latest = max(started, key=_change_month)
+    if str(latest.get("role") or "").strip():
+        return _entry_role(spec, book, holder, latest)
     found = roster_roles().get(holder.sales_code)
     if not found or not found[4]:
         return None
@@ -2845,6 +2854,35 @@ def role_after_change(spec, book, holder, month):
     list_branches = sorted({str(r[col]).strip() for r in grid[1:]
                             if col is not None and len(r) > col and str(r[col] or "").strip()})
     branch = _list_branch(found[2], list_branches) if found[2] else None
+    return role, spec.role_sheets[role], branch
+
+
+def _change_month(entry):
+    """The first month a recorded change puts the person in their new place:
+    the start month of a role change or promotion, the month after an acting
+    period ends."""
+    if entry.get("reason") == "acting":
+        y, m = _ym(entry.get("to"))
+        return (y + 1, 1) if m == 12 else (y, m + 1)
+    return _ym(entry.get("from"))
+
+
+def _entry_role(spec, book, holder, entry):
+    """(role, sheet, branch) an entry names → for role_after_change, or None
+    when its role has no card on this workbook. A branch the List never
+    spells leaves the List's."""
+    role = {k.upper(): k for k in spec.role_sheets}.get(
+        str(entry.get("role") or "").strip().upper())
+    if not role or spec.role_sheets[role] not in (book.get("cards") or {}):
+        return None
+    grid = (book.get("tables") or {}).get("List") or []
+    col = spec.list_cols.get("branch")
+    list_branches = sorted({str(r[col]).strip() for r in grid[1:]
+                            if col is not None and len(r) > col and str(r[col] or "").strip()})
+    named = str(entry.get("branch") or "").strip()
+    branch = _list_branch(named, list_branches) if named else None
+    if role == holder.role and not branch:
+        return None
     return role, spec.role_sheets[role], branch
 
 
@@ -3256,6 +3294,13 @@ def proration_cells(book, holder, month):
     for entry in entries:
         column = proration_column(entry, columns)
         if column is None:
+            continue
+        if (str(entry.get("role") or "").strip()
+                and not PRORATION_REASONS.get(entry.get("reason"), (0, True))[1]
+                and _ym(entry.get("from")) and (year, month) < _ym(entry["from"])):
+            # An entry naming the new role is about that role's card: the
+            # months before it are the earlier role's card and keep its
+            # targets (Joseph Kinuthia's CSO months before BOM Nyeri).
             continue
         index = columns[column]
         out[index] = out.get(index, 0.0) + float(excluded_months(entry, year, month))

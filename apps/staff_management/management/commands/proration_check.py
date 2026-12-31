@@ -73,7 +73,9 @@ class Command(BaseCommand):
         for e in entries:
             w(f"  {e.get('reason')}  from {e.get('from')}  to {e.get('to') or '-'}  "
               f"(months out by {period}: {wc.excluded_months(e, y, m)})  "
-              f"by {e.get('by')} at {e.get('at')}")
+              + (f"role {e.get('role')} branch {e.get('branch') or '-'}  "
+                 if e.get("role") else "")
+              + f"by {e.get('by')} at {e.get('at')}")
 
         w("\nCARDS HELD AND WHAT THEIR FORMULAS READ")
         effect = _proration_effect(code)

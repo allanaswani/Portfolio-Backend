@@ -1075,6 +1075,7 @@ class ProrationView(APIView):
         return Response({
             "reasons": [{"reason": k, "column": v[0], "span": v[1], "label": v[2]}
                         for k, v in wc.PRORATION_REASONS.items()],
+            "roles": sorted(wc.SPECS[wc.BACK_OFFICE].role_sheets),
             "people": [{"sales_code": code, "entries": rows,
                         "cards": _proration_effect(code)}
                        for code, rows in sorted(entries.items()) if rows],
@@ -1113,6 +1114,21 @@ class ProrationView(APIView):
                                 status=400)
         else:
             end = ""
+        # A role change or promotion may name the back-office role and branch
+        # held from its month, for somebody the roster's one current role
+        # cannot describe (Joseph Kinuthia: CSO Embu to November 2026, BOM
+        # Nyeri from December). Left out, the roster says.
+        role = str(data.get("role") or "").strip()
+        branch = str(data.get("branch") or "").strip()[:80]
+        if role or branch:
+            if reason not in ("role_change", "promotion"):
+                return Response({"role": "A role and branch go with a new role "
+                                         "or a promotion only."}, status=400)
+            roles = {k.upper(): k for k in wc.SPECS[wc.BACK_OFFICE].role_sheets}
+            if role.upper() not in roles:
+                return Response({"role": "Choose one of: "
+                                 + ", ".join(sorted(roles.values()))}, status=400)
+            role = roles[role.upper()]
         cards = _proration_effect(code)
         if not cards:
             return Response({"sales_code": f"{code} is not on any loaded "
@@ -1121,6 +1137,8 @@ class ProrationView(APIView):
                  "to": end, "note": str(data.get("note") or "")[:300],
                  "by": getattr(request.user, "username", ""),
                  "at": datetime.datetime.now().isoformat(timespec="seconds")}
+        if role:
+            entry["role"], entry["branch"] = role, branch
         entries = dict(wc.saved(wc.PRORATION) or {})
         entries[code] = list(entries.get(code) or []) + [entry]
         wc.save_file(wc.PRORATION, entries, "proration",

@@ -2072,6 +2072,44 @@ class RoleAfterChangeTests(SimpleTestCase):
         self.assertEqual(october, ("CSO", spec.role_sheets["CSO"], "Embu"))
         self.assertIsNone(august)          # still acting: the List's BOM stands
 
+    def test_an_entry_naming_the_role_and_branch_wins_from_its_month(self):
+        # Joseph Kinuthia (JKK3227), 31 Dec 2026: CSO Embu after acting
+        # May-Aug, BOM Nyeri from December; the roster still reads CSO Embu.
+        from unittest import mock
+
+        from . import workbook_cards as wc
+
+        spec = wc.SPECS[wc.BACK_OFFICE]
+        holder = type("H", (), {"sales_code": "JKK3227", "role": "CSO"})()
+        book = {"cards": {sheet: {} for sheet in spec.role_sheets.values()},
+                "tables": {"List": [["PF", "Code", "Name", "Role", "Branch"],
+                                    [3227, "JKK3227", "Joseph Kinuthia", "CSO", "Embu"],
+                                    [1, "X1", "Other", "BOM", "Nyeri"]]}}
+        roster = {"JKK3227": ("Joseph Kinuthia", "CSO", "EMBU BRANCH", "3227", True)}
+        entries = [{"reason": "acting", "from": "2026-05", "to": "2026-08"},
+                   {"reason": "promotion", "from": "2026-12", "role": "BOM",
+                    "branch": "Nyeri"}]
+        with mock.patch.object(wc, "proration", return_value={"JKK3227": entries}), \
+                mock.patch.object(wc, "roster_roles", return_value=roster):
+            november = wc.role_after_change(spec, book, holder, datetime.date(2026, 11, 30))
+            december = wc.role_after_change(spec, book, holder, datetime.date(2026, 12, 31))
+        self.assertIsNone(november)        # the roster's CSO, which he already holds
+        self.assertEqual(december, ("BOM", spec.role_sheets["BOM"], "Nyeri"))
+
+    def test_an_entry_naming_the_role_leaves_the_earlier_months_targets(self):
+        from unittest import mock
+
+        from . import workbook_cards as wc
+
+        book = {"tables": {"List": [["Code", "prorate_promotion"], ["JKK3227", 0]]},
+                "year": 2026}
+        holder = type("H", (), {"sales_code": "JKK3227", "row": 1})()
+        entry = {"reason": "promotion", "from": "2026-12", "role": "BOM", "branch": "Nyeri"}
+        with mock.patch.object(wc, "proration", return_value={"JKK3227": [entry]}), \
+                mock.patch.object(wc, "book_year", return_value=2026):
+            self.assertEqual(wc.proration_cells(book, holder, 11), {})
+            self.assertEqual(wc.proration_cells(book, holder, 12), {1: 12.0})
+
     def test_no_recorded_change_the_list_stands(self):
         roster = {"IO3870": ("Ivan Ombiru", "CSO", "RiverRoad", "3870", True)}
         self.assertIsNone(self._call([], roster, datetime.date(2026, 11, 24)))
