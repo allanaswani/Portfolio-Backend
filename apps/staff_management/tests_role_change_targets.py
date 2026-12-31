@@ -71,6 +71,38 @@ class FormerRoleTargetsTests(TestCase):
             self.assertIn("your PB DSR target", ln["target_source"])
 
 
+class FormerCodeSalesFromTheRoleStartTests(TestCase):
+
+    def test_a_former_codes_premiums_count_from_the_role_start_only(self):
+        from unittest import mock
+
+        from django.core.cache import cache
+
+        from . import bb_live_feeds
+        from .live_scorecard import live_actuals
+        from .models import DSRSalesCode
+
+        cache.clear()
+        row = staff("NEW9", "PB ARM")
+        row.staff_pf_number, row.start_date = 9353, datetime.date(2026, 9, 1)
+        row.save()
+        DSRSalesCode.objects.create(pf_number="9353", sales_code="DSR9",
+                                    salesperson="NEW9")
+
+        def sellers(year, month, _t, as_at=None):
+            # DSR9 sold 300,000 Jan-Aug and 50,000 from September.
+            dsr = 300_000.0 if month <= 8 else 350_000.0
+            return {"DSR9": {"vic_life": dsr, "vic_non_life": 0.0, "non_vic": 0.0,
+                             "all": dsr, "vic_life_n": 1, "vic_non_life_n": 0},
+                    "NEW9": {"vic_life": 6_000.0, "vic_non_life": 0.0, "non_vic": 0.0,
+                             "all": 6_000.0, "vic_life_n": 1, "vic_non_life_n": 0}}
+
+        with mock.patch.object(bb_live_feeds, "banca_by_seller", side_effect=sellers):
+            got = live_actuals("NEW9", wanted={"vic_life"},
+                               as_at=datetime.date(2026, 12, 31))
+        self.assertEqual(got["vic_life"]["value"], 56_000.0)
+
+
 class RecordRoleChangeTests(TestCase):
 
     def test_the_former_row_stays_and_the_new_row_has_the_roles_targets(self):

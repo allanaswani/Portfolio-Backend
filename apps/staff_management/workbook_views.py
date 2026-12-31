@@ -1114,6 +1114,20 @@ class ProrationView(APIView):
                                 status=400)
         else:
             end = ""
+        # Part months away, as HR gives them (1.5): optional, span reasons only,
+        # and no more than the months the span covers.
+        months = None
+        if str(data.get("months") or "").strip():
+            try:
+                months = float(data.get("months"))
+            except (TypeError, ValueError):
+                months = -1
+            (sy, sm), (ey, em) = wc._ym(start), (wc._ym(end) or (0, 0))
+            span = (ey - sy) * 12 + em - sm + 1 if spec[1] else 0
+            if not spec[1] or not 0 < months <= span:
+                return Response({"months": "Months away is a number above 0 and "
+                                 "no more than the months from the first to the "
+                                 "last month, for an absence only."}, status=400)
         # A role change or promotion may name the back-office role and branch
         # held from its month, for somebody the roster's one current role
         # cannot describe (Joseph Kinuthia: CSO Embu to November 2026, BOM
@@ -1139,6 +1153,8 @@ class ProrationView(APIView):
                  "at": datetime.datetime.now().isoformat(timespec="seconds")}
         if role:
             entry["role"], entry["branch"] = role, branch
+        if months is not None:
+            entry["months"] = months
         entries = dict(wc.saved(wc.PRORATION) or {})
         entries[code] = list(entries.get(code) or []) + [entry]
         wc.save_file(wc.PRORATION, entries, "proration",

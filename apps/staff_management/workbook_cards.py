@@ -3103,6 +3103,10 @@ PRORATION_REASONS = {
     "acting": ("prorate_acting_other", True, "acting in another role"),
     "sick_leave": ("prorate_acting_other", True, "on sick leave"),
     "maternity_leave": ("prorate_acting_other", True, "on maternity leave"),
+    # Bereavement and other compassionate leave HR shares (Hildah Nkatha
+    # Mwirabua, away 1.5 months from 18 Jan 2026: Evah Kimani asked for 10.5
+    # months, 31 Dec 2026).
+    "compassionate_leave": ("prorate_acting_other", True, "on compassionate leave"),
     # A branch transfer: the months at the old branch are out of every line's
     # target, and the target counts FROM the month of the move (Jedicate
     # Wanja, moved to Komarock in April 2026: "it should pick from April").
@@ -3150,7 +3154,14 @@ def excluded_months(entry, year, month):
             return 0
         if entry.get("reason") in FROM_START_MONTH:
             return sum(1 for m in range(1, month + 1) if (year, m) < end)
-    return sum(1 for m in range(1, month + 1) if start <= (year, m) <= end)
+    counted = sum(1 for m in range(1, month + 1) if start <= (year, m) <= end)
+    # An absence HR gives in part months (1.5 months away, Jan to Feb): the
+    # months it gives, never more than the span has reached by this month.
+    given = entry.get("months")
+    if reason[1] and isinstance(given, (int, float)) and not isinstance(given, bool) \
+            and given > 0:
+        return min(float(given), counted)
+    return counted
 
 
 def proration_columns(book):
@@ -5561,6 +5572,7 @@ def _live_card(sales_code, engine_card, as_at):
             wl["held"] = h
 
     total, waiting = 0.0, 0
+    zero_based = []
     for wl in card["lines"]:
         live = ((wl["row"] - 1, actual_col) in overrides
                 or wl["row"] in live_rows)
@@ -5573,9 +5585,18 @@ def _live_card(sales_code, engine_card, as_at):
             if _num(wl["weighted"]):
                 total += wl["weighted"]
             continue
-        waiting += 1
         engine = found.get(wl["row"]) or {}
         wl["actual"] = wl["score"] = wl["weighted"] = None
+        if engine.get("base_is_zero") and wl["row"] not in awarded:
+            # The base this line grows was read on the person's own book and
+            # is zero (a book that started this year): the bank's rule sets no
+            # target, so the line is not applicable - not a gap that keeps
+            # the card waiting (Michael Gitonga, MG3929, 31 Dec 2026: Digital
+            # Adoption and Income Contribution held his card unscored).
+            wl["not_applicable"] = engine["base_is_zero"]
+            zero_based.append(wl)
+            continue
+        waiting += 1
         if wl["row"] in awarded:
             entry = awarded[wl["row"]][0]
             wl["waiting"] = (f"Waiting for the CX team's {entry['feed']} score; "
@@ -5632,7 +5653,7 @@ def _live_card(sales_code, engine_card, as_at):
     # Jackson Nyawa (JN3696): his 49 allocated customers' 6 loans all date
     # from 2026, and they had no 2025 revenue. A line that is blank because
     # something could NOT be read stays an error: no score from missing data.
-    not_applicable = []
+    not_applicable = list(zero_based)
     for wl in card["lines"]:
         if wl.get("waiting") or error_of(wl) != "#DIV/0!":
             continue

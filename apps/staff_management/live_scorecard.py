@@ -2185,8 +2185,7 @@ def live_actuals(sales_code, staff_name="", staff_pf="", branch="",
                     # had no customer active in two consecutive months of
                     # last year in the feed.
                     base_problems[base_name] = (
-                        f"no customer on your book was active in two "
-                        f"consecutive months of {year - 1} in the activity "
+                        f"{NO_ACTIVITY_LAST_YEAR} {year - 1} in the activity "
                         f"feed")
                 else:
                     base_problems[base_name] = (
@@ -2495,9 +2494,26 @@ def live_actuals(sales_code, staff_name="", staff_pf="", branch="",
 
         row = {"vic_life": 0.0, "vic_non_life": 0.0, "non_vic": 0.0,
                "all": 0.0, "vic_life_n": 0, "vic_non_life_n": 0}
-        for c in seller_codes(sales_code):
+        codes = seller_codes(sales_code)
+        # A former code's policies count only from the month this role's
+        # targets count from: before it they were the former role's sales,
+        # against the former role's targets. Michael Gitonga (MG3929, PB ARM
+        # from Sep 2026) was credited DSR353's January-August premiums
+        # against a September-December target (31 Dec 2026).
+        before = {}
+        first = roster_started(roster_row(sales_code)) if len(codes) > 1 else None
+        if first is not None and first.year == upto.year and first < upto:
+            prior_end = first - datetime.timedelta(days=1)
+            pkey = f"banca_by_seller:{prior_end.isoformat()}"
+            before = cache.get(pkey)
+            if before is None:
+                before = bb_live_feeds.banca_by_seller(
+                    prior_end.year, prior_end.month, 120_000, as_at=prior_end)
+                cache.set(pkey, before, 3600)
+        for c in codes:
+            earlier = (before.get(c) or {}) if c != codes[0] else {}
             for k, v in (sellers.get(c) or {}).items():
-                row[k] = row.get(k, 0) + v
+                row[k] = row.get(k, 0) + v - (earlier.get(k) or 0)
         count_label = (f"VIC (Britam) policies with paid premiums, as at "
                        f"{upto.day} {upto:%b %Y}")
         label = f"VIC (Britam) paid premiums, as at {upto.day} {upto:%b %Y}"
@@ -3427,6 +3443,12 @@ def off_sheet_target(rule, base):
 
 # last_year_income's answer when the book was read and had nothing in the year.
 NO_INCOME_LAST_YEAR = "no revenue, FTP or provisions on your book in"
+# The activity feed reaches last year and this book had nobody active in it:
+# a base READ and found zero, like the income one (not a feed that is missing).
+NO_ACTIVITY_LAST_YEAR = "no customer on your book was active in two consecutive months of"
+#: Bases read and found zero: the bank's rule sets no target on such a line,
+#: and the card is scored on the rest of its weight (Jackson Nyawa, JN3696).
+ZERO_BASE_ANSWERS = (NO_INCOME_LAST_YEAR, NO_ACTIVITY_LAST_YEAR)
 
 
 def last_year_income(sales_code, year):
@@ -4563,7 +4585,7 @@ def hold_closed_month(live, closed, closed_end):
         for ln in p["lines"]:
             pool.setdefault((p["perspective"], ln.get("kpi_code")), []).append(ln)
     out = copy.deepcopy(live)
-    total = scored_w = unscored_w = 0.0
+    total = scored_w = unscored_w = na_w = 0.0
     scored = pending = 0
     for p in out.get("perspectives", []):
         for i, ln in enumerate(p["lines"]):
@@ -4586,10 +4608,13 @@ def hold_closed_month(live, closed, closed_end):
                 total += ln["weighted_score"]
                 scored += 1
                 scored_w += weight
+            elif ln.get("pending_label") == "Not applicable":
+                na_w += weight
             else:
                 pending += 1
                 unscored_w += weight
-    out.update({"performance_score": round(total, 4), "scored_lines": scored,
+    out.update({"performance_score": round(total / (1 - na_w) if 0 < na_w < 1 else total, 4),
+                "not_applicable_weight": round(na_w, 4), "scored_lines": scored,
                 "pending_lines": pending, "scored_weight": round(scored_w, 4),
                 "unscored_weight": round(unscored_w, 4)})
     return out
@@ -4936,6 +4961,7 @@ def _engine_card(sales_code, profile=None, as_at=None, warehouse_only=False):
     # three carry hand-entered figures. Until somebody enters his, the card
     # should at least say what it was able to score.
     scored_weight = unscored_weight = 0.0
+    na_weight, na_names = 0.0, []
 
     for mapping in mappings:
         source = SOURCES.get(mapping.kpi_code, Source(pending=_NOT_IN_WAREHOUSE))
@@ -5370,7 +5396,7 @@ def _engine_card(sales_code, profile=None, as_at=None, warehouse_only=False):
             rule = OFF_SHEET_RULES.get(source.actual_key)
             key_ = rule[0] if rule else (base_name if rate_basis else "")
             if key_ in zero_bases or str(base_problems.get(key_) or "").startswith(
-                    NO_INCOME_LAST_YEAR):
+                    ZERO_BASE_ANSWERS):
                 base_is_zero = (zero_bases.get(key_)
                                 or base_problems.get(key_) or "the base is zero")
         if pending_label == "No target set" and off_the_sheet:
@@ -5401,6 +5427,17 @@ def _engine_card(sales_code, profile=None, as_at=None, warehouse_only=False):
             total += weighted
             live_lines += 1
             scored_weight += weight
+        elif base_is_zero:
+            # The base was read on the person's own book and is zero: the
+            # bank's rule sets no target, so the line is not applicable and
+            # the card is scored on the rest of its weight - the workbook
+            # cards' rule (Jackson Nyawa), now on every card.
+            na_weight += weight
+            na_names.append(mapping.kpi_code)
+            pending = (f"Not applicable: {base_is_zero}, so the bank's rule sets "
+                       f"no target on this line. The card is scored on the rest "
+                       f"of its weight.")
+            pending_label = "Not applicable"
         else:
             pending_lines += 1
             unscored_weight += weight
@@ -5522,7 +5559,17 @@ def _engine_card(sales_code, profile=None, as_at=None, warehouse_only=False):
                    .strftime("%B %Y"),
                    "as_at": (as_at.isoformat() if as_at else None)},
         "target_source": target_table,
-        "performance_score": round(total, 4),
+        # Lines not applicable by the bank's rule are out, and the rest of
+        # the weight is brought back to 100%, as the workbook cards do.
+        "performance_score": round(total / (1 - na_weight) if 0 < na_weight < 1
+                                   else total, 4),
+        "not_applicable_weight": round(na_weight, 4),
+        "not_applicable": (f"Not applicable: {', '.join(na_names)} "
+                           f"({na_weight:.1%} of the weight) - the base these "
+                           f"lines grow is zero on your own book, so the bank's "
+                           f"rule sets no target. The card is scored on the other "
+                           f"{1 - na_weight:.1%} of its weight, brought back to "
+                           f"100%." if na_names else ""),
         "scored_lines": live_lines,
         "pending_lines": pending_lines,
         # What the score is actually out of. ``performance_score`` is left
