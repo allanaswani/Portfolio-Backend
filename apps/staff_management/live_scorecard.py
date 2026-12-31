@@ -3119,6 +3119,92 @@ def roster_target_row(sales_code):
     return {}, "", set()
 
 
+def _same_role(a, b):
+    """Two roster titles for the same card - a respelling ("MORTGAGE BUSINESS
+    ARM" -> "MORTGAGE ARM", CO4115) is not a change of role."""
+    if " ".join(str(a or "").upper().split()) == " ".join(str(b or "").upper().split()):
+        return True
+    card = card_role_for(a)
+    return card is not None and card == card_role_for(b)
+
+
+def targets_set_for_former_role(sales_code):
+    """``(former role, the change's date)`` when this person's own Sales Staff
+    row still carries the targets planned for a role they have since left;
+    otherwise None.
+
+    A role change or promotion rewrites the row's role (``record_role_change``,
+    ``set_sales_staff_row``, the roster screen) and leaves its ``target_*``
+    figures as they were. Those figures are the plan for the FORMER role:
+    Michael Gitonga's row (DSR353 -> MG3929, PB DSR -> PB ARM from September
+    2026) kept the PB DSR plan, so his PB ARM card was scored against a DSR's
+    drawdowns and deposits and read 120% on eight lines (31 Dec 2026). Read
+    off the row's own history: the last version under another role, and no
+    target changed since then. A target loaded after the change is the new
+    role's plan, and the row is used as it stands.
+    """
+    from .models import BranchEmployeeDmcData
+
+    row = (BranchEmployeeDmcData.objects
+           .filter(sales_code__iexact=(sales_code or "").strip())
+           .order_by("-id").first())
+    if row is None:
+        return None
+    fields = [f.name for f in BranchEmployeeDmcData._meta.fields
+              if f.name.startswith("target_")]
+    versions = list(row.history.order_by("history_date", "history_id"))
+    if not versions:
+        return None
+    # A figure written outside the app (an ETL statement) leaves no history:
+    # if the row now differs from its last recorded version, it was re-planned.
+    last = versions[-1]
+    if any(getattr(last, f) != getattr(row, f) for f in fields):
+        return None
+    before = None
+    for i in range(len(versions) - 1, -1, -1):
+        if not _same_role(versions[i].staff_role, row.staff_role):
+            before = i
+            break
+    if before is None:
+        return None
+    changed = versions[before + 1]
+    if any(getattr(v, f) != getattr(versions[before], f)
+           for v in versions[before + 1:] for f in fields):
+        return None
+    return str(versions[before].staff_role or "").strip(), changed.history_date
+
+
+def role_roster_targets(role, fields, exclude_code=""):
+    """{field: (value, holders with it, holders with a figure)}: the target the
+    branch DMC roster sets for a ROLE, where its holders share one figure.
+
+    What every other holder of the role is given, read off the same per-person
+    table their own cards read. Only a figure a majority of the role's active
+    holders carry is the role's; where the desk set the line person by person
+    there is no role figure and the field is left out.
+    """
+    from django.db import connection
+
+    present = _table_columns(STAFF_TABLE)
+    out = {}
+    for field in fields:
+        if field not in present:
+            continue
+        with connection.cursor() as cur:
+            cur.execute(
+                f"SELECT {field}, COUNT(*) FROM {STAFF_TABLE} "
+                f"WHERE UPPER(REGEXP_REPLACE(TRIM(staff_role), '\\s+', ' ', 'g')) = %s "
+                f"AND COALESCE(active, 1) = 1 AND {field} IS NOT NULL "
+                f"AND UPPER(TRIM(sales_code)) <> UPPER(TRIM(%s)) "
+                f"GROUP BY {field} ORDER BY COUNT(*) DESC",
+                [" ".join(str(role or "").upper().split()), exclude_code or ""])
+            rows = cur.fetchall()
+        holders = sum(n for _, n in rows)
+        if rows and rows[0][1] * 2 > holders:
+            out[field] = (rows[0][0], rows[0][1], holders)
+    return out
+
+
 def roster_row(sales_code):
     """The row that names this person's role, branch and team leader.
 
@@ -4711,6 +4797,29 @@ def _engine_card(sales_code, profile=None, as_at=None, warehouse_only=False):
         targets, target_table, target_columns = {}, "", set()
         target_problem = str(exc)
 
+    # A role changer's row still holding the FORMER role's plan: those figures
+    # are not this role's targets. The role's own figure, as the roster sets
+    # it for the role's other holders, takes their place (targets_set_for_former_role).
+    former_role, role_target_words = None, {}
+    row_role = getattr(row, "staff_role", "") if row is not None else ""
+    if targets and target_table == STAFF_TABLE and row is not None:
+        try:
+            with transaction.atomic():
+                former_role = targets_set_for_former_role(sales_code)
+                if former_role:
+                    shared = role_roster_targets(row.staff_role, list(targets),
+                                                 exclude_code=sales_code)
+        except Exception:  # noqa: BLE001 - keep the row as it stands
+            former_role = None
+        if former_role:
+            title = " ".join(str(row.staff_role or "").split())
+            targets = {f: (shared[f][0] if f in shared else None) for f in targets}
+            for f, (_v, n, m) in shared.items():
+                role_target_words[f] = (
+                    f"{f}: the {title} target the branch DMC roster sets for "
+                    f"{n} of the {m} {title}s (your row's figure was your "
+                    f"{former_role[0]} target)")
+
     # How big this person's book is, asked ONCE. A card whose every
     # book-measuring line is empty should say why at the top rather than
     # twelve times down the page - see allocated_customers.
@@ -4924,7 +5033,8 @@ def _engine_card(sales_code, profile=None, as_at=None, warehouse_only=False):
 
         if fy_target is None and raw_target not in (None, ""):
             fy_target = float(raw_target)
-            target_how = f"{field} on your {target_table} row"
+            target_how = (role_target_words.get(field)
+                          or f"{field} on your {target_table} row")
 
         if fy_target is None:
             fy_target, target_how = role_target(mapping, line_bases)
@@ -5211,6 +5321,13 @@ def _engine_card(sales_code, profile=None, as_at=None, warehouse_only=False):
             # person signs, where a table name reads as a statement about them
             # and gives them nothing they can act on.
             pending = _no_target_reason(from_the_sheet, off_the_sheet)
+            pending_label = "No target set"
+        elif fy_target is None and former_role and field in targets:
+            pending = (f"Your Sales Staff row's figure for this line is your "
+                       f"former {former_role[0]} target, and the "
+                       f"{' '.join(str(row_role or '').split())}s on the roster "
+                       f"are not all given one figure for it: the desk sets it "
+                       f"per person, on your row.")
             pending_label = "No target set"
         elif fy_target is None:
             pending = (source.no_target_reason
